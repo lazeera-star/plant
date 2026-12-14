@@ -395,14 +395,14 @@ export const EmergencyCaretakerPanel: React.FC<EmergencyCaretakerPanelProps> = (
             {dueTodayPlants.map((plant) => (
               <div
                 key={plant.id}
-                className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                className="px-3 sm:px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 flex-1">
                   <span
                     aria-hidden="true"
                     className="w-4 h-4 rounded-sm border border-[#123524]/50 dark:border-[#9BB39E]/50 inline-block shrink-0"
                   />
-                  <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6] truncate">
+                  <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6] truncate max-w-full">
                     {plant.name}
                   </span>
                   <span className="text-[#526057] dark:text-[#9BB39E] shrink-0">

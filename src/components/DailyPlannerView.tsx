@@ -568,8 +568,8 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
                     key={adj.id}
                     className="text-xs py-1.5 border-b border-[#E4DDD0]/60 dark:border-[#2A3830]/60 last:border-none"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6]">{displayPlantName}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                      <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6] min-w-0">{displayPlantName}</span>
                       <span className="font-mono-tabular text-[#1F4E3D] dark:text-[#9BB39E]">{adj.adjustedDate}</span>
                     </div>
                     <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] mt-0.5">{localizedReason}</p>
@@ -598,8 +598,8 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
                   key={ap.id}
                   className="text-xs py-1.5 border-b border-[#E4DDD0]/60 dark:border-[#2A3830]/60 last:border-none"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                    <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6] min-w-0">
                       {getDisplayCommonName(ap.plantName, undefined, language)} · {t(`taskTypes.${ap.taskType}`)}
                     </span>
                     <span className="font-mono-tabular text-[#C26A4A]">

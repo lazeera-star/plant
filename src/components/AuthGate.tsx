@@ -426,8 +426,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
   return (
     <div className="min-h-[100dvh] bg-[#FAF8F3] dark:bg-[#111714] flex flex-col">
-      <header className="w-full max-w-7xl mx-auto px-3 sm:px-8 py-4 flex items-center justify-between gap-2 sm:gap-4 pt-safe px-safe">
-        <div className="flex items-center gap-2.5 shrink-0">
+      <header className="w-full max-w-7xl mx-auto px-3 sm:px-8 py-3 sm:py-4 flex flex-wrap items-center justify-between gap-2 sm:gap-4 pt-safe px-safe">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           <div className="w-9 h-9 rounded-xl bg-[#1F4E3D] flex items-center justify-center text-[#FAF8F3]">
             <Leaf className="w-5 h-5" />
           </div>
@@ -436,8 +436,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-3 ml-auto">
+          <div className="flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 min-h-[40px]">
             <Globe className="w-4 h-4 text-[#526057] dark:text-[#B9C5BD]" />
             <select
               aria-label={t('settings.language')}
@@ -457,7 +457,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             type="button"
             aria-label={t('settings.theme')}
             onClick={() => onChangeTheme(theme === 'dark' ? 'light' : theme === 'light' ? 'system' : 'dark')}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] min-h-[38px]"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] min-h-[40px]"
           >
             <SunMoon className="w-4 h-4" />
             <span className="hidden sm:inline">{t(`settings.themes.${theme}`)}</span>
@@ -467,7 +467,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-8 py-6 lg:py-12 grid lg:grid-cols-12 gap-8 items-stretch">
+      <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-8 py-4 sm:py-6 lg:py-12 grid lg:grid-cols-12 gap-6 sm:gap-8 items-stretch">
         <section className="lg:col-span-7 flex flex-col justify-between rounded-3xl overflow-hidden border border-[#E4DDD0] dark:border-[#2A3830] bg-[#F3EFE6] dark:bg-[#1A231E]">
           <div className="relative h-64 sm:h-80 lg:h-96 overflow-hidden">
             <img
@@ -516,7 +516,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </div>
         </section>
 
-        <section className="lg:col-span-5 rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 sm:p-8 flex flex-col justify-center space-y-5">
+        <section className="lg:col-span-5 rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-8 flex flex-col justify-center space-y-5">
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
               <ShieldCheck className="w-4 h-4 shrink-0" />
@@ -531,7 +531,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div
             role="tablist"
             aria-label={isHi ? 'साइन-इन तरीका' : 'Authentication method'}
-            className="flex rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 gap-1"
+            className="flex flex-wrap sm:flex-nowrap rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 gap-1"
           >
             {runtimeConfig.demoOtpEnabled && (
               <button
@@ -540,7 +540,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 aria-selected={authMethod === 'demo_otp'}
                 data-testid="auth-tab-demo-otp"
                 onClick={() => switchMethod('demo_otp')}
-                className={`flex-1 rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[44px] ${
+                className={`flex-1 min-w-[84px] rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[44px] ${
                   authMethod === 'demo_otp'
                     ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                     : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -555,7 +555,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               aria-selected={authMethod === 'email_otp'}
               data-testid="auth-tab-email-otp"
               onClick={() => switchMethod('email_otp')}
-              className={`flex-1 rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[44px] ${
+              className={`flex-1 min-w-[84px] rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[44px] ${
                 authMethod === 'email_otp'
                   ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                   : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -569,7 +569,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               aria-selected={authMethod === 'password'}
               data-testid="auth-tab-password"
               onClick={() => switchMethod('password')}
-              className={`flex-1 rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[44px] ${
+              className={`flex-1 min-w-[84px] rounded-lg py-2 px-2 text-xs font-semibold transition-colors min-h-[44px] ${
                 authMethod === 'password'
                   ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                   : 'text-[#526057] dark:text-[#B9C5BD]'

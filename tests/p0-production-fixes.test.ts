@@ -110,9 +110,10 @@ describe('Phase 1 P0 production fixes', () => {
   // -------------------------------------------------------------------------
   // P0 #2: Node.js 22 compatibility pinned for Render
   // -------------------------------------------------------------------------
-  it('P0 #2: pins Node.js 22 in package.json engines and .node-version while keeping node server.ts start script', () => {
+  it('P0 #2: pins Node.js 22 in package.json engines and .node-version with tsx server.ts start script', () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
-    expect(pkg.scripts?.start).toBe('node server.ts');
+    expect(pkg.scripts?.start).toBe('tsx server.ts');
+    expect(typeof pkg.dependencies?.tsx).toBe('string');
     expect(String(pkg.engines?.node || '')).toMatch(/22/);
 
     const nodeVersionPath = path.resolve(process.cwd(), '.node-version');

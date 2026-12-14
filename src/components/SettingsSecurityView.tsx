@@ -997,7 +997,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
         {!isDemoAuthUser(user) && (
           <>
             <form onSubmit={(e) => void handlePasswordUpdate(e)} className="flex flex-wrap items-end gap-3">
-              <div className="flex-1 min-w-[200px]">
+              <div className="w-full sm:flex-1 sm:min-w-[200px] min-w-0">
                 <label className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1">
                   {isHi ? 'खाते का पासवर्ड बदलें' : 'Update Account Password'}
                 </label>

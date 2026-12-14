@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, Bell, CheckCircle2, RotateCcw, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { useOnlineStatus } from '../hooks/usePWA';
 import type { SupportedLanguage } from '../types';
 
 export interface WaterToastPayload {
@@ -18,6 +19,7 @@ export interface WaterToastPayload {
 interface WaterUndoToastProps {
   toast: WaterToastPayload | null;
   language: SupportedLanguage;
+  offsetAboveOffline?: boolean;
   onUndo: () => Promise<void> | void;
   onDismiss: () => void;
 }
@@ -25,11 +27,14 @@ interface WaterUndoToastProps {
 export const WaterUndoToast: React.FC<WaterUndoToastProps> = ({
   toast,
   language,
+  offsetAboveOffline = false,
   onUndo,
   onDismiss,
 }) => {
   const isHi = language === 'hi';
   const reduceMotion = useReducedMotion();
+  const isOnline = useOnlineStatus();
+  const stackAboveOffline = offsetAboveOffline || !isOnline;
 
   const isError = toast?.kind === 'error';
   const isVictory = toast?.kind === 'victory';
@@ -39,7 +44,9 @@ export const WaterUndoToast: React.FC<WaterUndoToastProps> = ({
     <div
       aria-live="polite"
       aria-atomic="true"
-      className="pointer-events-none fixed inset-x-0 toast-above-nav lg:bottom-6 z-50 flex justify-center px-3 sm:px-4"
+      className={`pointer-events-none fixed inset-x-0 ${
+        stackAboveOffline ? 'toast-above-offline lg:bottom-20' : 'toast-above-nav lg:bottom-6'
+      } z-50 flex justify-center px-3 sm:px-4`}
     >
       <AnimatePresence>
         {toast && (

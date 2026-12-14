@@ -1261,29 +1261,29 @@ export default function App() {
 
       {/* Main Column */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 min-h-[50px] lg:h-14 pt-safe px-safe border-b border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/95 dark:bg-[#111714]/95 backdrop-blur-sm px-2.5 sm:px-4 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-2">
+        <header className="sticky top-0 z-30 min-h-[56px] lg:h-14 pt-safe px-safe border-b border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/95 dark:bg-[#111714]/95 backdrop-blur-sm px-3 sm:px-5 lg:px-8 py-2 sm:py-1.5 lg:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-2 sm:gap-3">
           {/* Compact Mobile Header: Brand + Live 12h Time + Greeting */}
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
-            className="flex items-center gap-1.5 sm:gap-2 min-w-0 lg:hidden text-left min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl"
+            className="flex items-center gap-2.5 sm:gap-3 min-w-[160px] flex-1 sm:flex-initial lg:hidden text-left min-h-[44px] py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl"
           >
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#123524] flex items-center justify-center text-[#F7F3E8] shrink-0">
-              <Leaf className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#123524] flex items-center justify-center text-[#F7F3E8] shrink-0">
+              <Leaf className="w-4 h-4" />
             </div>
-            <div className="min-w-0 leading-tight">
-              <div className="flex items-center gap-1 sm:gap-1.5">
-                <span className="font-display text-xs sm:text-sm font-bold text-[#123524] dark:text-[#F3EFE6] whitespace-nowrap">
+            <div className="min-w-0 space-y-0.5 leading-snug">
+              <div className="flex items-center gap-1.5">
+                <span className="font-display text-xs sm:text-sm font-bold tracking-tight text-[#123524] dark:text-[#F3EFE6] whitespace-nowrap">
                   {t('appName')}
                 </span>
-                <span aria-hidden="true" className="hidden xs:inline text-xs text-[#526057] dark:text-[#9BB39E]">
+                <span aria-hidden="true" className="text-xs text-[#526057] dark:text-[#9BB39E]">
                   ·
                 </span>
                 <span className="font-mono-tabular text-[10px] sm:text-[11px] font-semibold text-[#123524] dark:text-[#A9CBB2] whitespace-nowrap">
                   {liveTime12h}
                 </span>
               </div>
-              <p data-testid="mobile-header-greeting" className="text-[10px] sm:text-[11px] text-[#526057] dark:text-[#9BB39E] truncate">
+              <p data-testid="mobile-header-greeting" className="text-[11px] text-[#526057] dark:text-[#9BB39E] truncate leading-snug">
                 {data.ownerName ? `${mobileGreeting}, ${data.ownerName}` : mobileGreeting}
               </p>
             </div>
@@ -1305,7 +1305,7 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 ml-auto">
             {/* Level Chip with XP Bar + Streak Flame (opens Progress Sheet) */}
             <button
               type="button"
@@ -1316,7 +1316,7 @@ export default function App() {
                   ? `लेवल ${game.levelInfo.level} ${game.levelInfo.titleHi} · ${game.levelInfo.totalXp} XP · ${game.streak.currentStreak} दिन स्ट्रिक`
                   : `Level ${game.levelInfo.level} ${game.levelInfo.titleEn} · ${game.levelInfo.totalXp} XP · ${game.streak.currentStreak} day streak`
               }
-              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-[#CBD5BC] dark:border-[#2E4438] bg-white dark:bg-[#1A231E] px-2 sm:px-2.5 py-1.5 min-h-[48px] sm:min-h-[40px] hover:bg-[#E4EAD9]/70 dark:hover:bg-[#223028] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#CBD5BC] dark:border-[#2E4438] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 min-h-[44px] sm:min-h-[40px] hover:bg-[#E4EAD9]/70 dark:hover:bg-[#223028] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
             >
               <span className="w-6 h-6 rounded-lg bg-[#123524] text-[#F9E8B2] flex items-center justify-center shrink-0">
                 <Award className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1434,7 +1434,7 @@ export default function App() {
                   play('tap');
                 }
               }}
-              className={`inline-flex items-center justify-center rounded-xl border min-h-[48px] min-w-[48px] sm:min-h-[40px] sm:min-w-[40px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
+              className={`inline-flex items-center justify-center rounded-xl border min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
                 soundPrefs.muted
                   ? 'border-[#DED7C6] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#161E19] text-[#526057] dark:text-[#9BB39E]'
                   : 'border-[#CBD5BC] dark:border-[#2E4438] bg-[#E4EAD9]/75 dark:bg-[#1E2E25] text-[#123524] dark:text-[#D9E5DC]'
@@ -1451,7 +1451,7 @@ export default function App() {
             <div
               role="group"
               aria-label={t('settings.language')}
-              className="inline-flex items-center rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-0.5 min-h-[48px] sm:min-h-[40px]"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 min-h-[44px] sm:min-h-[40px]"
             >
               {SUPPORTED_LANGUAGES.map((l) => {
                 const active = language === l.code;
@@ -1460,7 +1460,7 @@ export default function App() {
                     key={l.code}
                     type="button"
                     onClick={() => void handleLanguageChange(l.code)}
-                    className={`rounded-lg px-2 sm:px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold transition-colors min-h-[40px] sm:min-h-[32px] whitespace-nowrap ${
+                    className={`rounded-lg px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold transition-colors min-h-[36px] sm:min-h-[32px] whitespace-nowrap ${
                       active
                         ? 'bg-[#123524] text-[#F7F3E8]'
                         : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
@@ -1900,6 +1900,10 @@ export default function App() {
       <WaterUndoToast
         toast={waterToast}
         language={language}
+        offsetAboveOffline={
+          !data.offlineSyncState.isOnline ||
+          data.offlineSyncState.pendingCount + data.offlineSyncState.failedCount > 0
+        }
         onUndo={handleUndoAction}
         onDismiss={() => setWaterToast(null)}
       />

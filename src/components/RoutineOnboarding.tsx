@@ -396,7 +396,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
             );
           })}
         </div>
-        <div className="flex justify-between font-mono-tabular text-[10px] text-[#6B7A71] dark:text-[#9BB39E]">
+        <div className="flex justify-between gap-1 font-mono-tabular text-[9px] min-[375px]:text-[10px] text-[#6B7A71] dark:text-[#9BB39E]">
           {formatHourTickLabels12h(language).map((tick, idx) => (
             <span key={`${tick}-${idx}`}>{tick}</span>
           ))}
@@ -409,7 +409,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
     <div className="space-y-5">
       {/* Presets vs Per-Day Custom selector */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 border border-[#E4DDD0] dark:border-[#2A3830]">
+        <div className="grid grid-cols-1 min-[420px]:inline-flex w-full sm:w-auto rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 border border-[#E4DDD0] dark:border-[#2A3830]">
           <button
             type="button"
             onClick={() => setScheduleMode('presets')}
@@ -683,7 +683,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                   type="text"
                   value={blk.label}
                   onChange={(e) => updateTimeBlock('freePeriods', blk.id, { label: e.target.value })}
-                  className="flex-1 min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[38px]"
+                  className="w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[38px]"
                 />
                 <button
                   type="button"
@@ -743,7 +743,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                   type="text"
                   value={blk.label}
                   onChange={(e) => updateTimeBlock('busyPeriods', blk.id, { label: e.target.value })}
-                  className="flex-1 min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[38px]"
+                  className="w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[38px]"
                 />
                 <button
                   type="button"

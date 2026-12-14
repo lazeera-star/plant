@@ -301,7 +301,7 @@ describe('Fix 3: In-Place Fixed-Size 3D Card Flip, Zero Layout Animations, Keybo
     );
 
     expect(html).toContain('stamp-flip-scene');
-    expect(html).toContain('h-[488px] sm:h-[468px]');
+    expect(html).toContain('h-[520px] min-[375px]:h-[504px] sm:h-[468px]');
     expect(html).toContain('stamp-flipper');
     expect(html).toContain('stamp-face-preserve');
     expect(html).toContain('stamp-face-front');

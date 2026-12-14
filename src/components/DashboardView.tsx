@@ -387,19 +387,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div className="space-y-5 sm:space-y-6">
       {/* Plants Tab Segmented Control: My plants | Stamp album */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <div
           role="tablist"
           data-testid="plants-tab-segmented"
           aria-label={isHi ? 'पौधे और स्टैम्प एल्बम दृश्य' : 'Plants and Stamp Album view'}
-          className="inline-grid grid-cols-2 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 w-full sm:w-auto"
+          className="inline-grid grid-cols-2 gap-1.5 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1.5 w-full sm:w-auto"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeSubTab === 'my_plants'}
             onClick={() => setActiveSubTab('my_plants')}
-            className={`rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
+            className={`rounded-xl px-4 py-2.5 text-xs font-semibold min-h-[44px] transition-colors ${
               activeSubTab === 'my_plants'
                 ? 'bg-[#123524] text-[#F7F3E8]'
                 : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#123524] dark:hover:text-[#F3EFE6]'
@@ -412,7 +412,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             role="tab"
             aria-selected={activeSubTab === 'stamp_album'}
             onClick={() => setActiveSubTab('stamp_album')}
-            className={`rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors inline-flex items-center justify-center gap-1.5 ${
+            className={`rounded-xl px-4 py-2.5 text-xs font-semibold min-h-[44px] transition-colors inline-flex items-center justify-center gap-2 ${
               activeSubTab === 'stamp_album'
                 ? 'bg-[#123524] text-[#F7F3E8]'
                 : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#123524] dark:hover:text-[#F3EFE6]'
@@ -431,12 +431,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           {onOpenCatalog && (
             <button
               type="button"
               onClick={onOpenCatalog}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]/60 min-h-[48px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-4 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]/60 min-h-[44px]"
             >
               <BookOpen className="w-4 h-4 shrink-0" />
               <span>{isHi ? `कैटलॉग (${catalogCount}+)` : `Catalog (${catalogCount}+)`}</span>
@@ -474,8 +474,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* 1. Compact Greeting Header with Owner Name + Quick Actions */}
       <section className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="space-y-1 min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#526057] dark:text-[#9BB39E]">
               <span data-testid="dashboard-owner-greeting" className="font-semibold text-[#123524] dark:text-[#D9E5DC]">
                 {ownerName.trim()
@@ -496,7 +496,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onClick={() => setWeatherAlertOpen((v) => !v)}
                   aria-expanded={weatherAlertOpen}
                   data-testid="dashboard-weather-alert-badge"
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold min-h-[36px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
+                  className={`inline-flex items-center gap-1.5 max-w-full rounded-lg border px-2.5 py-1 text-[11px] font-semibold min-h-[36px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
                     headerWeatherAlert.hasExtremeHeat && !headerWeatherAlert.hasHeavyRain
                       ? 'border-[#C26A4A]/50 bg-[#FDF2EE] dark:bg-[#3A211A] text-[#9A3412] dark:text-[#FCA5A5]'
                       : 'border-[#B45309]/40 bg-[#FEF6E7] dark:bg-[#2E2414] text-[#8F530B] dark:text-[#FCD34D]'
@@ -507,7 +507,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ) : (
                     <Flame className="w-3.5 h-3.5 shrink-0" />
                   )}
-                  <span className="whitespace-nowrap">{headerWeatherAlert.badgeLabel}</span>
+                  <span className="truncate">{headerWeatherAlert.badgeLabel}</span>
                 </button>
               )}
             </div>
@@ -522,7 +522,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 pt-0.5 lg:pt-0">
             <motion.button
               type="button"
               whileTap={reduceMotion ? undefined : { scale: 0.95 }}
@@ -551,7 +551,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 type="button"
                 whileTap={reduceMotion ? undefined : { scale: 0.95 }}
                 onClick={onOpenVoiceHelper}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3.5 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#efe9d8] min-h-[48px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                className="inline-flex items-center gap-2 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-4 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#efe9d8] min-h-[48px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
               >
                 <Volume2 className="w-4 h-4 shrink-0" />
                 <span>{isHi ? 'सुनें' : 'Voice'}</span>
@@ -681,7 +681,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           {onRefreshWeather && (
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
               <button
                 type="button"
                 onClick={handleUseBrowserGps}
@@ -821,11 +821,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+              <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-3.5">
                 {speciesStamps.map((sp) => (
                   <div key={sp.speciesKey} className="stamp-card-perforated">
                     <div className="rounded-lg bg-[#E4EAD9] dark:bg-[#1C2922] border border-[#CBD5BC] dark:border-[#2C3E34] p-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono-tabular font-semibold text-[#123524]/80 dark:text-[#B9CEBE]">
+                      <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5 text-[10px] font-mono-tabular font-semibold text-[#123524]/80 dark:text-[#B9CEBE]">
                         <span className="truncate">{isHi ? 'खोज' : 'FOUND'}</span>
                         <span>{sp.discoveredDate || today}</span>
                       </div>
@@ -961,7 +961,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     >
                       <div className="stamp-card-perforated">
                         <div className="rounded-lg bg-[#E4EAD9] dark:bg-[#1C2922] border border-[#CBD5BC] dark:border-[#2C3E34] p-3 space-y-2.5">
-                          <div className="flex items-center justify-between text-[10px] font-mono-tabular font-semibold uppercase text-[#123524]/80 dark:text-[#B9CEBE]">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono-tabular font-semibold uppercase text-[#123524]/80 dark:text-[#B9CEBE]">
                             <span>{p.lastWateredDate || today}</span>
                             <span className="truncate max-w-[120px]">{p.confirmedLocation}</span>
                           </div>
@@ -1051,17 +1051,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {needsCareNowList.slice(0, 6).map(({ plant, task, countdown, displayName }) => (
               <div
                 key={plant.id}
-                className="plant-card-elevate-subtle rounded-xl border border-[#E4DDD0] dark:border-[#3B2B25] hover:border-[#C26A4A]/55 dark:hover:border-[#C26A4A]/65 bg-white dark:bg-[#1A231E] px-3 py-2.5 flex items-center justify-between gap-2.5"
+                className="plant-card-elevate-subtle rounded-xl border border-[#E4DDD0] dark:border-[#3B2B25] hover:border-[#C26A4A]/55 dark:hover:border-[#C26A4A]/65 bg-white dark:bg-[#1A231E] px-3 py-2.5 flex flex-col min-[375px]:flex-row min-[375px]:items-center justify-between gap-2.5"
               >
                 <button
                   type="button"
                   onClick={() => onOpenPlant(plant.id)}
-                  className="text-left min-w-0 flex-1"
+                  className="text-left min-w-0 flex-1 w-full min-[375px]:w-auto"
                 >
                   <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] truncate">
                     {displayName}
                   </p>
-                  <p className="text-[11px] font-mono-tabular text-[#B34B2D] dark:text-[#F4A088]">
+                  <p className="text-[11px] font-mono-tabular text-[#B34B2D] dark:text-[#F4A088] break-words">
                     {countdown.badgeLabel}
                     {task?.recommendedTime ? ` · ${formatTime12h(task.recommendedTime, language)}` : ''} ·{' '}
                     {plant.confirmedLocation}
@@ -1073,7 +1073,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   whileTap={reduceMotion ? undefined : { scale: 0.94 }}
                   disabled={wateringId === plant.id}
                   onClick={() => void handleWater(plant.id, displayName)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-3.5 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] disabled:opacity-60 min-h-[48px] shrink-0"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#123524] px-3.5 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] disabled:opacity-60 min-h-[48px] w-full min-[375px]:w-auto shrink-0"
                 >
                   <Droplets className="w-3.5 h-3.5" />
                   <span>{isHi ? 'पानी दें' : 'Water'}</span>
@@ -1098,7 +1098,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {onOpenCatalog && (
               <button
                 type="button"
@@ -1255,7 +1255,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* 6. Secondary Row: Today's Queue + Forecast Snapshot */}
       <div className="grid lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-6 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 space-y-4">
+        <section className="lg:col-span-6 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
               {t('dashboard.todaysTasks')}
@@ -1291,9 +1291,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 return (
                   <div
                     key={task.id}
-                    className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/70 dark:bg-[#111714] p-3.5 flex items-center justify-between gap-3 min-h-[68px]"
+                    className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/70 dark:bg-[#111714] p-3 sm:p-3.5 flex flex-col min-[400px]:flex-row min-[400px]:items-center justify-between gap-2.5 sm:gap-3 min-h-[68px]"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0 w-full min-[400px]:w-auto">
                       <PlantImage
                         commonName={taskPlantName}
                         scientificName={matchedPlant?.scientificName}
@@ -1323,7 +1323,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <button
                           type="button"
                           onClick={() => onOpenPlant(task.plantId)}
-                          className="text-sm font-semibold text-[#123524] dark:text-[#F3EFE6] hover:underline truncate block text-left"
+                          className="text-sm font-semibold text-[#123524] dark:text-[#F3EFE6] hover:underline truncate block text-left max-w-full"
                         >
                           {taskPlantName}
                         </button>
@@ -1346,7 +1346,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       data-sound="none"
                       disabled={wateringId === task.plantId}
                       onClick={() => void onCompleteTask(task)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] shrink-0 min-h-[48px] disabled:opacity-60"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] w-full min-[400px]:w-auto shrink-0 min-h-[48px] disabled:opacity-60"
                     >
                       {isWaterTask ? (
                         <Droplets className="w-4 h-4 shrink-0" />
@@ -1370,9 +1370,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </section>
 
-        <section className="lg:col-span-6 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+        <section className="lg:col-span-6 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
               <h2 className="font-display text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
                 {weatherCache
                   ? `${isHi ? 'मौसम विवरण' : 'Weather Metrics'} · ${weatherCache.locationLabel}`
@@ -1388,7 +1388,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : 'Temperature, humidity, rain probability, and UV exposure.'}
               </p>
             </div>
-            <span className="font-mono-tabular text-xs font-semibold text-[#123524] dark:text-[#9BB39E]">
+            <span className="font-mono-tabular text-xs font-semibold text-[#123524] dark:text-[#9BB39E] shrink-0">
               {dueTodayPlants.length} {isHi ? 'आज बाकी' : 'due today'}
             </span>
           </div>

@@ -502,7 +502,7 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     const appSource = readProjectFile('src/App.tsx');
     expect(appSource).toContain('min-h-[100dvh]');
     expect(appSource).toContain('max-w-7xl');
-    expect(appSource).toContain('px-2.5 sm:px-4 lg:px-8');
+    expect(appSource).toContain('px-3 sm:px-5 lg:px-8');
     expect(appSource).toContain('data-testid="mobile-header-greeting"');
     expect(appSource).toContain('px-safe');
 
@@ -516,6 +516,52 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     const calendarSource = readProjectFile('src/components/CalendarView.tsx');
     expect(calendarSource).toContain('p-2.5 sm:p-4');
     expect(calendarSource).toContain('max-w-full sm:max-w-[180px]');
+  });
+
+  it('prevents fixed bottom banner/toast overlap, narrow card clipping, and 320px horizontal crowding', () => {
+    const css = readProjectFile('src/index.css');
+    expect(css).toContain('.offline-above-nav');
+    expect(css).toContain('.toast-above-offline');
+    expect(css).toContain('[data-testid="mobile-bottom-nav"] button');
+
+    const offlineIndicator = readProjectFile('src/components/PWAInstallButton.tsx');
+    expect(offlineIndicator).toContain('offline-above-nav');
+    expect(offlineIndicator).toContain('data-testid="offline-indicator"');
+
+    const undoToast = readProjectFile('src/components/WaterUndoToast.tsx');
+    expect(undoToast).toContain('toast-above-offline');
+    expect(undoToast).toContain('offsetAboveOffline');
+
+    const appSource = readProjectFile('src/App.tsx');
+    expect(appSource).toContain('flex-wrap sm:flex-nowrap');
+    expect(appSource).toContain('offsetAboveOffline=');
+
+    const stampCard = readProjectFile('src/components/PostageStampPlantCard.tsx');
+    expect(stampCard).toContain('h-[520px] min-[375px]:h-[504px] sm:h-[468px]');
+    expect(stampCard).toContain('h-[144px] min-[375px]:h-[156px] sm:h-[172px]');
+
+    const dashboardSource = readProjectFile('src/components/DashboardView.tsx');
+    expect(dashboardSource).toContain('grid-cols-1 min-[360px]:grid-cols-2');
+    expect(dashboardSource).toContain('flex-col min-[375px]:flex-row');
+    expect(dashboardSource).toContain('flex-col min-[400px]:flex-row');
+
+    const onboardingSource = readProjectFile('src/components/RoutineOnboarding.tsx');
+    expect(onboardingSource).toContain('grid-cols-1 min-[420px]:inline-flex');
+    expect(onboardingSource).toContain('w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[110px]');
+
+    const voiceSource = readProjectFile('src/components/VoiceAssistantModal.tsx');
+    expect(voiceSource).toContain('order-first sm:order-none w-full');
+
+    const caretakerSource = readProjectFile('src/components/EmergencyCaretakerPanel.tsx');
+    expect(caretakerSource).toContain('flex-wrap items-center justify-between gap-x-3 gap-y-1');
+
+    for (const file of [
+      'src/components/IdentifyPlantView.tsx',
+      'src/components/SettingsSecurityView.tsx',
+    ]) {
+      const content = readProjectFile(file);
+      expect(content).not.toMatch(/(?<!sm:)min-w-\[2[0-9]{2}px\]/);
+    }
   });
 });
 

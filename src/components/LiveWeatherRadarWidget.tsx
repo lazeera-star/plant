@@ -390,12 +390,12 @@ export const LiveWeatherRadarWidget: React.FC<LiveWeatherRadarWidgetProps> = ({
       {/* Main Split Stage: Atmospheric Visual (Left) + Editorial Alerts (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 lg:divide-x divide-y lg:divide-y-0 divide-[#EAE4D7] dark:divide-[#26342C] items-stretch">
         {/* Left: Panoramic Atmospheric Visual Stage */}
-        <div className="lg:col-span-6 p-5 sm:p-6 flex flex-col justify-between gap-4">
+        <div className="lg:col-span-6 p-3.5 sm:p-6 flex flex-col justify-between gap-4">
           {layer === 'storm' ? (
             /* STORM ATMOSPHERIC RADAR MAP */
             <div className="relative rounded-2xl overflow-hidden border border-[#243B4E]/25 dark:border-[#2A4256] bg-gradient-to-br from-[#162638] via-[#1C3247] to-[#132231] text-[#E6F1F8]">
               {/* Subtle Top Legend + Sweep Toggle */}
-              <div className="px-4 pt-3.5 pb-1 flex items-center justify-between gap-2 text-[11px] text-[#9EB9CE]">
+              <div className="px-3 sm:px-4 pt-3.5 pb-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9EB9CE]">
                 <span className="font-medium">
                   {isHi ? 'वर्षा व तूफ़ान रडार मानचित्र' : 'Atmospheric Precipitation Map'}
                 </span>
@@ -607,7 +607,7 @@ export const LiveWeatherRadarWidget: React.FC<LiveWeatherRadarWidgetProps> = ({
           ) : (
             /* HUMIDITY BOTANICAL HYGROMETER STAGE */
             <div className="relative rounded-2xl overflow-hidden border border-[#D4DFD3] dark:border-[#273930] bg-gradient-to-b from-[#F5F8F4] to-[#E9F1EA] dark:from-[#13201A] dark:to-[#182921] text-[#123524] dark:text-[#ECF3EE]">
-              <div className="px-4 pt-3.5 pb-1 flex items-center justify-between gap-2 text-[11px] text-[#526057] dark:text-[#9BB39E]">
+              <div className="px-3 sm:px-4 pt-3.5 pb-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#526057] dark:text-[#9BB39E]">
                 <span className="font-medium">
                   {isHi ? 'पौधों के लिए सापेक्ष नमी मीटर' : 'Botanical Air Hygrometer'}
                 </span>
@@ -997,11 +997,11 @@ export const LiveWeatherRadarWidget: React.FC<LiveWeatherRadarWidgetProps> = ({
 
             <div className="grid grid-cols-6 gap-1 text-center">
               {sparkline.points.map((pt) => (
-                <div key={pt.slot.id} className="space-y-0.5">
-                  <div className="font-mono-tabular text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                <div key={pt.slot.id} className="space-y-0.5 min-w-0">
+                  <div className="font-mono-tabular text-[10px] sm:text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
                     {pt.value}%
                   </div>
-                  <div className="text-[11px] text-[#526057] dark:text-[#9BB39E] truncate">
+                  <div className="text-[10px] sm:text-[11px] text-[#526057] dark:text-[#9BB39E] truncate">
                     {pt.slot.label}
                   </div>
                 </div>

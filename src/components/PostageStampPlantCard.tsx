@@ -409,7 +409,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
       onDragEnd={() => onDragEndPlant?.()}
       onKeyDown={handleCardKeyDown}
       data-testid={`plant-stamp-card-${plant.id}`}
-      className="group/card stamp-card-interactive stamp-flip-scene relative h-[488px] sm:h-[468px] w-full"
+      className="group/card stamp-card-interactive stamp-flip-scene relative h-[520px] min-[375px]:h-[504px] sm:h-[468px] w-full"
     >
       <div
         data-testid={`plant-stamp-flipper-${plant.id}`}
@@ -448,7 +448,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
             {/* Stamp Image Window */}
             <div className="shrink-0 px-3 pt-2.5">
               <div
-                className={`relative rounded-xl overflow-hidden border-2 border-white dark:border-[#2B3B32] shadow-sm group-hover/card:shadow-md bg-white dark:bg-[#111714] h-[160px] sm:h-[172px] transition-[transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                className={`relative rounded-xl overflow-hidden border-2 border-white dark:border-[#2B3B32] shadow-sm group-hover/card:shadow-md bg-white dark:bg-[#111714] h-[144px] min-[375px]:h-[156px] sm:h-[172px] transition-[transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                   showSplash && !reduceMotion ? 'scale-[1.03] -translate-y-1' : ''
                 }`}
               >
@@ -573,7 +573,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
             </div>
 
             {/* Common-Name-First Typography & Room / Countdown */}
-            <div className="px-3.5 py-2.5 space-y-1.5 flex-1 min-h-0 overflow-hidden">
+            <div className="px-3 py-2 sm:px-3.5 sm:py-2.5 space-y-1.5 flex-1 min-h-0 overflow-hidden">
               <div className="min-w-0">
                 <button
                   type="button"
@@ -604,13 +604,13 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
                     setMoveMenuOpen(true);
                   }}
                   title={isHi ? 'कमरा बदलें (या रूम पिल पर ड्रैग करें)' : 'Change room (or drag onto a room filter pill)'}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white/75 dark:bg-[#141E18] px-2.5 py-1 text-xs sm:text-[11px] font-medium hover:bg-white dark:hover:bg-[#1E2B24] min-h-[34px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                  className="inline-flex items-center gap-1 min-w-0 max-w-full rounded-lg bg-white/75 dark:bg-[#141E18] px-2.5 py-1 text-xs sm:text-[11px] font-medium hover:bg-white dark:hover:bg-[#1E2B24] min-h-[34px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
                 >
                   <MapPin className="w-3.5 h-3.5 sm:w-3 sm:h-3 text-[#123524] dark:text-[#98C3A4] shrink-0" />
-                  <span className="truncate max-w-[140px]">{plant.confirmedLocation}</span>
+                  <span className="truncate max-w-[130px] sm:max-w-[140px]">{plant.confirmedLocation}</span>
                 </button>
 
-                <span className="font-mono-tabular text-[11px] font-medium text-[#2B4334] dark:text-[#B9C5BD]">
+                <span className="font-mono-tabular text-[11px] font-medium text-[#2B4334] dark:text-[#B9C5BD] min-w-0">
                   {isHi ? `हर ${wateringDays} दिन` : `Every ${wateringDays}d`}
                   {nextTime12h ? ` · ${nextTime12h}` : ''}
                 </span>
@@ -726,7 +726,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
         >
           <div className={`h-full rounded-xl bg-[#FAF7EE] dark:bg-[#17211B] border border-[#CBD5BC] dark:border-[#2C3E34] flex flex-col overflow-hidden ${cosmeticFrameClass}`}>
             {/* Fixed Back Header */}
-            <div className="shrink-0 px-4 pt-3.5 pb-2.5 flex items-start justify-between gap-2 border-b border-[#E4DDD0] dark:border-[#2A3830]">
+            <div className="shrink-0 px-3 sm:px-4 pt-3 sm:pt-3.5 pb-2.5 flex items-start justify-between gap-2 border-b border-[#E4DDD0] dark:border-[#2A3830]">
               <div className="min-w-0">
                 <h3 className="font-display text-base font-semibold text-[#123524] dark:text-[#F3EFE6] truncate">
                   {displayName}
@@ -744,7 +744,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
                 tabIndex={flipped ? 0 : -1}
                 data-testid={`stamp-flip-to-front-${plant.id}`}
                 onClick={() => setFlippedByUser(false)}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9] min-h-[48px] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                className="inline-flex items-center gap-1 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9] min-h-[48px] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>{isHi ? 'वापस' : 'Flip back'}</span>

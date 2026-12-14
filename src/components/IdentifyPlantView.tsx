@@ -1287,7 +1287,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               return (
                 <li
                   key={s.num}
-                  className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold transition-colors ${
+                  className={`min-w-0 flex items-center gap-1.5 sm:gap-2 rounded-xl px-1.5 sm:px-2.5 py-2 text-[11px] sm:text-xs font-semibold transition-colors ${
                     done
                       ? 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#A9CBB2]'
                       : active
@@ -1396,7 +1396,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             <div className="relative rounded-2xl overflow-hidden bg-black aspect-video max-h-[420px] flex items-center justify-center">
               <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
               <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2 pointer-events-none">
-                <span className="rounded-md bg-black/70 px-2.5 py-1 text-[11px] font-medium text-[#FAF8F3]">
+                <span className="min-w-0 line-clamp-2 rounded-md bg-black/70 px-2.5 py-1 text-[11px] font-medium text-[#FAF8F3]">
                   {mode === 'identify'
                     ? language === 'hi'
                       ? 'पूरा पौधा या 2–3 स्पष्ट पत्तियाँ फ़्रेम में रखें'
@@ -1408,7 +1408,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 <button
                   type="button"
                   onClick={handleToggleFacing}
-                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl bg-black/75 px-3.5 py-2 text-xs font-medium text-[#FAF8F3] min-h-[48px]"
+                  className="pointer-events-auto shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-black/75 px-3.5 py-2 text-xs font-medium text-[#FAF8F3] min-h-[48px]"
                 >
                   <SwitchCamera className="w-4 h-4" />
                   <span>{language === 'hi' ? 'पलटें' : 'Flip'}</span>
@@ -1738,7 +1738,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 value={editablePlantName}
                 onChange={(e) => setEditablePlantName(e.target.value)}
                 placeholder="e.g. Money Plant, Monstera, Tulsi..."
-                className="flex-1 min-w-[200px] rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
+                className="w-full sm:flex-1 sm:min-w-[200px] min-w-0 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
               />
               <button
                 type="button"
@@ -2689,7 +2689,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               }}
               className="flex flex-wrap gap-2.5"
             >
-              <div className="relative flex-1 min-w-[220px]">
+              <div className="relative w-full sm:flex-1 sm:min-w-[220px] min-w-0">
                 <Search className="w-4 h-4 text-[#6B7A71] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"

@@ -140,7 +140,8 @@ export const OfflineIndicator: React.FC<{
     <div
       role="status"
       aria-live="polite"
-      className={`fixed bottom-20 lg:bottom-4 left-4 z-50 flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-medium shadow-md ${
+      data-testid="offline-indicator"
+      className={`fixed offline-above-nav lg:bottom-4 left-3 right-3 sm:left-4 sm:right-auto max-w-[calc(100vw-1.5rem)] sm:max-w-sm z-40 flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-medium shadow-md ${
         isOnline
           ? 'bg-[#1F4E3D] text-[#FAF8F3]'
           : 'bg-[#C26A4A] text-white'

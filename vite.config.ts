@@ -80,6 +80,29 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
       },
+      dedupe: [
+        'react',
+        'react-dom',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-i18next',
+        'i18next',
+      ],
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-i18next',
+        'i18next',
+        'motion/react',
+        'lucide-react',
+        '@supabase/supabase-js',
+        'dexie',
+      ],
     },
     build: {
       rollupOptions: {
@@ -87,23 +110,19 @@ export default defineConfig(() => {
           manualChunks(id: string) {
             if (id.includes('node_modules')) {
               if (
-                id.includes('/react/') ||
-                id.includes('/react-dom/') ||
-                id.includes('/scheduler/')
+                id.includes('/node_modules/react/') ||
+                id.includes('/node_modules/react-dom/') ||
+                id.includes('/node_modules/scheduler/') ||
+                id.includes('/node_modules/react-i18next/') ||
+                id.includes('/node_modules/i18next/') ||
+                id.includes('/node_modules/motion/') ||
+                id.includes('/node_modules/framer-motion/') ||
+                id.includes('/node_modules/lucide-react/')
               ) {
                 return 'react-vendor';
               }
               if (id.includes('/@supabase/')) {
                 return 'supabase-vendor';
-              }
-              if (id.includes('/motion/') || id.includes('/framer-motion/')) {
-                return 'motion-vendor';
-              }
-              if (id.includes('/i18next/') || id.includes('/react-i18next/')) {
-                return 'i18n-vendor';
-              }
-              if (id.includes('/lucide-react/')) {
-                return 'icons-vendor';
               }
               if (id.includes('/dexie/')) {
                 return 'offline-vendor';

@@ -371,7 +371,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
             <button
               type="button"
               onClick={handleToggleMic}
-              className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold min-h-[46px] transition-colors ${
+              className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold min-h-[46px] transition-colors ${
                 listening
                   ? 'bg-[#C26A4A] text-white animate-pulse'
                   : 'bg-[#EBF0EA] dark:bg-[#223028] text-[#1F4E3D] dark:text-[#D9E5DC] hover:bg-[#dce6db]'
@@ -386,13 +386,13 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
               value={interimTranscript || question}
               onChange={(e) => setQuestion(e.target.value)}
               placeholder={t('voice.inputPlaceholder')}
-              className="flex-1 min-w-0 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] min-h-[46px]"
+              className="order-first sm:order-none w-full sm:w-auto sm:flex-1 min-w-0 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] min-h-[46px]"
             />
 
             <button
               type="submit"
               disabled={loading || !question.trim()}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[46px] disabled:opacity-50"
+              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[46px] disabled:opacity-50"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               <span>{t('voice.askBtn')}</span>

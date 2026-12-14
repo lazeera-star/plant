@@ -879,7 +879,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
                 Assign each plant an optional nickname and its room/location in your home.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSelectedDrafts({})}
@@ -1435,7 +1435,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
           aria-label="Searching botanical care data"
           className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4 animate-pulse"
         >
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-2 flex-1">
               <div className="h-3 w-36 rounded bg-[#E4DDD0] dark:bg-[#2A3830]" />
               <div className="h-6 w-56 rounded bg-[#E4DDD0] dark:bg-[#2A3830]" />
@@ -1803,7 +1803,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
                           <Sun className="w-3.5 h-3.5 text-[#1F4E3D] dark:text-[#9BB39E] shrink-0" />
                           <span className="truncate">{LIGHT_LEVEL_LABELS[item.lightNeeds]}</span>
                         </p>
-                        <p className="flex items-center gap-2 font-mono-tabular">
+                        <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-tabular">
                           <span className="inline-flex items-center gap-1">
                             <Droplets className="w-3.5 h-3.5 text-[#1F4E3D] dark:text-[#9BB39E]" />
                             {isHi ? `हर ${item.waterFrequencyDays} दिन` : `Every ${item.waterFrequencyDays}d`}

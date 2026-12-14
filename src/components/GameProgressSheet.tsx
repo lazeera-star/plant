@@ -305,7 +305,7 @@ export const GameProgressSheet: React.FC<GameProgressSheetProps> = ({
                           setCosmeticTab(tab.id);
                           setShopNotice(null);
                         }}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
+                        className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 rounded-lg px-2 sm:px-3 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
                           active
                             ? 'bg-[#123524] text-[#F7F3E8]'
                             : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#123524] dark:hover:text-[#F3EFE6]'

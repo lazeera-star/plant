@@ -32,6 +32,10 @@ const en = {
     signOut: 'Sign out',
     authErrorGeneric: 'Authentication failed. Please check your credentials and try again.',
     passwordMinHint: 'Use at least 8 characters with letters and numbers.',
+    publicAccessBadge: 'Open Access · Passwordless OTP & Account Sign-In',
+    demoOtpTab: 'Demo OTP',
+    emailOtpTab: 'Email OTP',
+    passwordTab: 'Password',
   },
   onboarding: {
     title: 'Set up your daily routine',

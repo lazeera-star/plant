@@ -338,18 +338,33 @@ export const storageSignedUrlsBatchBodySchema = z
   .strict();
 
 // ---------------------------------------------------------------------------
-// POST /api/auth/signup & POST /api/invites/redeem (Closed-Beta Invite-Only)
+// Public Sign-Up, Demo OTP Auth & Legacy Invite Schema
 // ---------------------------------------------------------------------------
 export const betaSignupBodySchema = z
   .object({
     email: z.string().trim().email('Please enter a valid email address.').max(254),
     password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
     displayName: z.string().trim().min(1, 'Please enter your name.').max(100),
-    inviteCode: z
+    inviteCode: z.string().trim().max(64).optional(),
+  })
+  .strict();
+
+export const demoOtpRequestBodySchema = z
+  .object({
+    email: z.string().trim().email('Please enter a valid email address.').max(254),
+    displayName: z.string().trim().max(100).optional(),
+  })
+  .strict();
+
+export const demoOtpVerifyBodySchema = z
+  .object({
+    challengeId: z.string().trim().min(10).max(120),
+    email: z.string().trim().email('Please enter a valid email address.').max(254),
+    otp: z
       .string()
       .trim()
-      .min(4, 'A valid beta invite code is required to sign up.')
-      .max(64),
+      .regex(/^\d{6}$/, 'Enter the 6-digit demo OTP code.'),
+    displayName: z.string().trim().max(100).optional(),
   })
   .strict();
 

@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { apiFetchJson } from './apiClient';
+import { getActiveDemoAuthToken, getActiveDemoUser, signOutDemoSession } from './demoAuth';
 import type { UserSchedule } from '../types.ts';
 
 function readEnv(key: string): string {
@@ -62,6 +63,8 @@ export function requireSupabaseClient(): SupabaseClient {
 }
 
 export async function getAuthenticatedSupabaseUser(): Promise<User | null> {
+  const demoUser = getActiveDemoUser();
+  if (demoUser) return demoUser;
   if (!supabase) return null;
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) return null;
@@ -69,6 +72,13 @@ export async function getAuthenticatedSupabaseUser(): Promise<User | null> {
 }
 
 export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> {
+  const demoToken = getActiveDemoAuthToken();
+  if (demoToken) {
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${demoToken}`,
+    };
+  }
   const client = requireSupabaseClient();
   const { data, error } = await client.auth.getSession();
   const token = data.session?.access_token;
@@ -214,7 +224,7 @@ export async function signUpWithBetaInviteCode(params: {
   email: string;
   password: string;
   displayName: string;
-  inviteCode: string;
+  inviteCode?: string;
 }): Promise<{ user: User | null; needsEmailConfirmation: boolean }> {
   const client = requireSupabaseClient();
   const result = await apiFetchJson<{
@@ -234,7 +244,7 @@ export async function signUpWithBetaInviteCode(params: {
       email: params.email.trim(),
       password: params.password,
       displayName: params.displayName.trim(),
-      inviteCode: params.inviteCode.trim(),
+      ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
     }),
   });
 
@@ -254,6 +264,39 @@ export async function signUpWithBetaInviteCode(params: {
     user: null,
     needsEmailConfirmation: Boolean(result.needsEmailConfirmation),
   };
+}
+
+export async function sendSupabaseEmailOtp(
+  email: string,
+  displayName?: string,
+): Promise<void> {
+  const client = requireSupabaseClient();
+  const cleanName = (displayName || '').trim().slice(0, 100);
+  const { error } = await client.auth.signInWithOtp({
+    email: email.trim(),
+    options: {
+      shouldCreateUser: true,
+      ...(cleanName ? { data: { full_name: cleanName } } : {}),
+    },
+  });
+  if (error) throw error;
+}
+
+export async function verifySupabaseEmailOtp(
+  email: string,
+  token: string,
+): Promise<User> {
+  const client = requireSupabaseClient();
+  const { data, error } = await client.auth.verifyOtp({
+    email: email.trim(),
+    token: token.trim(),
+    type: 'email',
+  });
+  if (error) throw error;
+  if (!data.user) {
+    throw new Error('OTP verification succeeded without a user session.');
+  }
+  return data.user;
 }
 
 export async function signUpWithSupabaseEmail(
@@ -312,6 +355,9 @@ export async function updateSupabaseOwnerName(fullName: string): Promise<User | 
 }
 
 export async function signOutSupabase(scope: 'local' | 'global' = 'local'): Promise<void> {
+  if (getActiveDemoAuthToken()) {
+    await signOutDemoSession();
+  }
   if (!supabase) return;
   const { error } = await supabase.auth.signOut({ scope });
   if (error) throw error;

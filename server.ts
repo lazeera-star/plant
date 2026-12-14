@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import {
   markUserBetaAuthorized,
   requireAuth,
+  revokeBearerToken,
   revokeSessionsForUid,
   type AuthenticatedRequest,
 } from './server/auth.ts';
@@ -54,6 +55,12 @@ import {
   signUpWithBetaInvite,
 } from './server/invites.ts';
 import {
+  DemoOtpError,
+  isDemoOtpEnabled,
+  requestDemoOtpChallenge,
+  verifyDemoOtpChallenge,
+} from './server/demoOtp.ts';
+import {
   aiCareGuideBodySchema,
   aiChatBodySchema,
   aiDiagnoseBodySchema,
@@ -63,6 +70,8 @@ import {
   betaSignupBodySchema,
   catalogSearchBodySchema,
   deleteAccountBodySchema,
+  demoOtpRequestBodySchema,
+  demoOtpVerifyBodySchema,
   emptyQuerySchema,
   locationReverseQuerySchema,
   notificationSubscribeBodySchema,
@@ -163,6 +172,7 @@ export function createApp() {
 
   const apiIpRateLimit = createIpBackstopRateLimiter('api', 120, 60_000);
   const signupIpRateLimit = createIpBackstopRateLimiter('beta-signup', 10, 15 * 60_000);
+  const demoOtpIpRateLimit = createIpBackstopRateLimiter('demo-otp', 60, 15 * 60_000);
   const aiRateLimit = createRateLimiter('ai', 20, 60_000);
   const aiIpBackstop = createIpBackstopRateLimiter('ai', 30, 60_000);
   const securityRateLimit = createRateLimiter('security', 15, 60_000);
@@ -225,8 +235,94 @@ export function createApp() {
   });
 
   // ---------------------------------------------------------------------------
-  // Closed-Beta Invite-Only Sign-Up & Authenticated Invite Redemption
+  // Public Auth Config, Demo OTP Verification & Public Registration
   // ---------------------------------------------------------------------------
+  app.get('/api/auth/config', (req: Request, res: Response) => {
+    const validQuery = validateRequestInput(emptyQuerySchema, req.query, res, 'INVALID_QUERY');
+    if (!validQuery) return;
+    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+    const supabaseAnonKey = (
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+    const supabaseConfigured = Boolean(
+      supabaseUrl && supabaseAnonKey && /^https?:\/\//i.test(supabaseUrl),
+    );
+    const demoOtpEnabled = isDemoOtpEnabled();
+    res.setHeader('Cache-Control', 'no-store');
+    sendJsonOk(res, {
+      demoOtpEnabled,
+      supabaseConfigured,
+      emailOtpSupported: supabaseConfigured,
+      googleOAuthSupported: supabaseConfigured,
+    });
+  });
+
+  app.post('/api/auth/demo-otp/request', demoOtpIpRateLimit, (req: Request, res: Response) => {
+    try {
+      const body = validateRequestInput(demoOtpRequestBodySchema, req.body, res, 'VALIDATION_ERROR');
+      if (!body) return;
+
+      const challenge = requestDemoOtpChallenge({
+        email: body.email,
+        displayName: body.displayName,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      sendJsonOk(res, challenge, 200);
+    } catch (err) {
+      if (err instanceof DemoOtpError) {
+        sendJsonError(res, err.statusCode, err.code, err.message);
+        return;
+      }
+      sendJsonError(res, 500, 'DEMO_OTP_ERROR', 'Unable to generate a demo OTP right now.');
+    }
+  });
+
+  app.post('/api/auth/demo-otp/verify', demoOtpIpRateLimit, (req: Request, res: Response) => {
+    try {
+      const body = validateRequestInput(demoOtpVerifyBodySchema, req.body, res, 'VALIDATION_ERROR');
+      if (!body) return;
+
+      const verified = verifyDemoOtpChallenge({
+        challengeId: body.challengeId,
+        email: body.email,
+        otp: body.otp,
+        displayName: body.displayName,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      sendJsonOk(res, verified, 200);
+    } catch (err) {
+      if (err instanceof DemoOtpError) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(err.statusCode).type('application/json').json({
+          ok: false,
+          error: {
+            code: err.code,
+            message: err.message,
+            ...(err.remainingAttempts !== undefined
+              ? { remainingAttempts: err.remainingAttempts }
+              : {}),
+          },
+        });
+        return;
+      }
+      sendJsonError(res, 500, 'DEMO_OTP_VERIFY_ERROR', 'Unable to verify demo OTP right now.');
+    }
+  });
+
+  app.post('/api/auth/demo-otp/logout', requireAuth, securityRateLimit, (req: AuthenticatedRequest, res: Response) => {
+    const uid = req.authUser!.uid;
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
+    if (token) {
+      revokeBearerToken(token);
+    }
+    const revokedBefore = revokeSessionsForUid(uid);
+    res.setHeader('Cache-Control', 'no-store');
+    sendJsonOk(res, { signedOut: true, revokedBefore });
+  });
+
   app.post('/api/auth/signup', signupIpRateLimit, async (req: Request, res: Response) => {
     try {
       const body = validateRequestInput(betaSignupBodySchema, req.body, res, 'VALIDATION_ERROR');

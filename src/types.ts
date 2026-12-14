@@ -453,6 +453,15 @@ export interface PlantCatalogItem {
   id: string;
   commonName: string;
   scientificName: string;
+  hindiName?: string;
+  kannadaName?: string;
+  regionalNames?: string;
+  nativeRegion?: string;
+  growthHabit?: string;
+  floweringFruitingSeason?: string;
+  commonPestsDiseases?: string;
+  propagationMethod?: string;
+  synonyms?: string[];
   family?: string;
   category?: string;
   lightNeeds: LightNeedLevel;
@@ -476,6 +485,8 @@ export interface PlantCatalogItem {
   wateringGuidance?: string;
   soilType?: string;
   fertilizerType?: string;
+  sourceUrl?: string;
+  sourceAttribution?: string;
   source: 'seed' | 'live_search' | 'supabase_cache' | 'general_knowledge' | 'estimated_defaults';
   searchProvider?: string;
   dataSourceTier?: 'supabase_cache' | 'grounded_research' | 'general_knowledge' | 'estimated_defaults';

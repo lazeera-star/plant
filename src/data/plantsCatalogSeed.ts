@@ -1,6 +1,7 @@
 import type { LightNeedLevel, PlantCatalogItem, PlantDifficulty } from '../types';
 import { CURATED_PLANT_IMAGE_PATHS } from '../lib/curatedPlantImages';
 import catalogBackfillData from './catalogImageBackfill.json';
+import { INDIAN_EXPANDED_PLANT_RECORDS } from './indianPlantsCatalogData';
 
 type BackfillEntry = {
   imageUrl: string;
@@ -320,7 +321,9 @@ const RAW_SEED_PLANTS: readonly SeedRow[] = [
   ['Green Bush Bean', 'Phaseolus vulgaris', 'Fabaceae', 'Herb & Edible', 'bright_direct', 3, '45%–60%', '16°C–30°C', 30, 21, true, 'Safe once cooked; avoid raw dry beans around pets.', 'easy', 'outdoor', 'Fixes its own nitrogen; keep soil lightly moist during flowering and harvest crisp pods regularly.'],
 ];
 
-export const PLANTS_CATALOG_SEED: PlantCatalogItem[] = RAW_SEED_PLANTS.map((row) => {
+export const BASELINE_SEED_COUNT = RAW_SEED_PLANTS.length;
+
+export const BASELINE_CATALOG_SEEDS: PlantCatalogItem[] = RAW_SEED_PLANTS.map((row) => {
   const [
     commonName,
     scientificName,
@@ -381,3 +384,23 @@ export const PLANTS_CATALOG_SEED: PlantCatalogItem[] = RAW_SEED_PLANTS.map((row)
     researchSources: [],
   };
 });
+
+const INDIAN_CATALOG_SEEDS: PlantCatalogItem[] = INDIAN_EXPANDED_PLANT_RECORDS.map((item) => {
+  const backfill =
+    BACKFILL_MAP[normalizeBackfillKey(item.scientificName)] ||
+    BACKFILL_MAP[normalizeBackfillKey(item.commonName)];
+
+  return {
+    ...item,
+    imageUrl: backfill?.imageUrl || item.imageUrl,
+    imageAuthor: backfill?.author,
+    imageLicense: backfill?.license,
+    imageAttribution: backfill?.attribution,
+    imageAttributionUrl: backfill?.attributionUrl,
+  };
+});
+
+export const PLANTS_CATALOG_SEED: PlantCatalogItem[] = [
+  ...BASELINE_CATALOG_SEEDS,
+  ...INDIAN_CATALOG_SEEDS,
+];

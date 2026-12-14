@@ -49,7 +49,7 @@ import {
   setSoundQuietHoursSchedule,
   useSoundPreferences,
 } from './lib/sound';
-import { requireSupabaseClient } from './lib/supabase';
+import { isSupabaseConfigured, requireSupabaseClient } from './lib/supabase';
 import { formatTime12h } from './lib/timeFormat';
 import type { CareTask, SupportedLanguage, ThemePreference } from './types';
 
@@ -1079,24 +1079,20 @@ export default function App() {
     return renderLoadingSkeleton();
   }
 
-  if (!data.user || data.betaInviteRequired) {
+  if (!data.user) {
     return (
       <>
         <AuthGate
           user={data.user}
-          betaInviteRequired={data.betaInviteRequired}
-          betaCheckError={data.betaCheckError}
           language={language}
           onChangeLanguage={(l) => void handleLanguageChange(l)}
           theme={theme}
           onChangeTheme={(tm) => void handleThemeChange(tm)}
           onVerifiedRefresh={async () => {
+            if (!isSupabaseConfigured) return;
             const client = requireSupabaseClient();
             await client.auth.getUser();
           }}
-          onAuthorizeBetaInvite={data.completeOAuthBetaInvite}
-          onRetryBetaStatus={data.retryBetaStatusCheck}
-          onCancelBetaInvite={data.cancelOAuthBetaInvite}
         />
         <OfflineIndicator />
       </>

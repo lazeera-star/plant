@@ -121,20 +121,20 @@ describe('Phase 1 P0 production fixes', () => {
   });
 
   // -------------------------------------------------------------------------
-  // P0 #3: Google OAuth closed-beta invite enforcement
+  // P0 #3: Google OAuth open public access (no invite blocking)
   // -------------------------------------------------------------------------
-  it('P0 #3: blocks unauthorized new Google OAuth users on protected routes and beta-status', async () => {
+  it('P0 #3: allows new Google OAuth users on protected routes and beta-status without invite code', async () => {
     const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('/auth/v1/user')) {
         return new Response(
           JSON.stringify({
             id: 'google-new-user-1',
-            email: 'stranger@gmail.com',
+            email: 'new-gardener@gmail.com',
             email_confirmed_at: '2026-12-01T00:00:00Z',
             app_metadata: { provider: 'google', providers: ['google'] },
             identities: [{ provider: 'google' }],
-            user_metadata: { full_name: 'New Stranger' },
+            user_metadata: { full_name: 'New Gardener' },
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -145,30 +145,35 @@ describe('Phase 1 P0 production fixes', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('nominatim.openstreetmap.org')) {
+        return new Response(
+          JSON.stringify({ address: { city: 'Mumbai', state: 'Maharashtra', country: 'India' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
       return new Response(JSON.stringify({}), { status: 404 });
     });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const statusRes = await sendLocalJson(server!, 'GET', '/api/auth/beta-status', undefined, {
-      Authorization: 'Bearer google-uninvited-token',
+      Authorization: 'Bearer google-new-token',
     });
     expect(statusRes.status).toBe(200);
     expect(statusRes.json.ok).toBe(true);
-    expect(statusRes.json.data.authorized).toBe(false);
-    expect(statusRes.json.data.reason).toBe('invite_required');
+    expect(statusRes.json.data.authorized).toBe(true);
     expect(statusRes.json.data.isOAuthUser).toBe(true);
 
-    // Direct call to protected API route must be rejected with 403 BETA_INVITE_REQUIRED
-    const blockedRes = await sendLocalJson(
+    // Direct call to protected API route succeeds without invite blocking
+    const allowedRes = await sendLocalJson(
       server!,
       'GET',
-      '/api/location/reverse?lat=12.9716&lon=77.5946',
+      '/api/location/reverse?lat=19.0760&lon=72.8777',
       undefined,
-      { Authorization: 'Bearer google-uninvited-token' },
+      { Authorization: 'Bearer google-new-token' },
     );
-    expect(blockedRes.status).toBe(403);
-    expect(blockedRes.json.ok).toBe(false);
-    expect(blockedRes.json.error?.code).toBe('BETA_INVITE_REQUIRED');
+    expect(allowedRes.status).toBe(200);
+    expect(allowedRes.json.ok).toBe(true);
+    expect(allowedRes.json.data.city).toBe('Mumbai');
   });
 
   it('P0 #3: preserves direct sign-in for existing authorized Google OAuth users', async () => {
@@ -207,7 +212,7 @@ describe('Phase 1 P0 production fixes', () => {
     });
     expect(statusRes.status).toBe(200);
     expect(statusRes.json.data.authorized).toBe(true);
-    expect(statusRes.json.data.reason).toBe('existing_profile');
+    expect(statusRes.json.data.reason).toBe('public_access');
 
     // Protected route works seamlessly
     const locRes = await sendLocalJson(

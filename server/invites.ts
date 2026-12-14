@@ -182,31 +182,17 @@ export interface BetaSignupResult {
 }
 
 /**
- * Invite-only beta sign-up:
- *  1. Checks invite code server-side against `public.invites` via `check_beta_invite_code`.
- *  2. Creates the account through Supabase Auth `/auth/v1/signup` (using anon key).
- *  3. If a session JWT is issued immediately, atomically redeems the invite (`used_by = auth.uid()`).
+ * Public email sign-up (invite code no longer required):
+ * Creates the account directly through Supabase Auth `/auth/v1/signup` (using anon key).
  */
 export async function signUpWithBetaInvite(params: {
   email: string;
   password: string;
   displayName: string;
-  inviteCode: string;
+  inviteCode?: string;
   fetcher?: typeof fetch;
 }): Promise<BetaSignupResult> {
-  const code = normalizeInviteCode(params.inviteCode);
-  const valid = await verifyBetaInviteCode({
-    inviteCode: code,
-    fetcher: params.fetcher,
-  });
-  if (!valid) {
-    throw new BetaInviteError(
-      403,
-      'INVALID_INVITE_CODE',
-      'That invite code is invalid or has already been used.',
-    );
-  }
-
+  const code = params.inviteCode ? normalizeInviteCode(params.inviteCode) : '';
   const cfg = requireSupabaseAnonConfig();
   const doFetch = params.fetcher ?? fetch;
   const cleanName = sanitizeText(params.displayName, 100);
@@ -228,7 +214,7 @@ export async function signUpWithBetaInvite(params: {
         password: params.password,
         data: {
           ...(cleanName ? { full_name: cleanName } : {}),
-          invite_code: code,
+          ...(code ? { invite_code: code } : {}),
         },
       }),
       signal: signupController.signal,
@@ -267,23 +253,9 @@ export async function signUpWithBetaInvite(params: {
   const userId = payload?.user?.id || payload?.id || '';
   const userEmail = payload?.user?.email || payload?.email || cleanEmail;
 
-  let inviteRedeemed = false;
-  if (accessToken) {
-    try {
-      const redeemRes = await redeemBetaInviteCode({
-        inviteCode: code,
-        authHeader: `Bearer ${accessToken}`,
-        fetcher: doFetch,
-      });
-      inviteRedeemed = redeemRes.redeemed;
-    } catch {
-      // Non-fatal: client will retry authenticated /api/invites/redeem on session load
-    }
-  }
-
   return {
     needsEmailConfirmation: !accessToken,
-    inviteRedeemed,
+    inviteRedeemed: false,
     ...(accessToken && refreshToken
       ? {
           session: {
@@ -297,6 +269,7 @@ export async function signUpWithBetaInvite(params: {
 }
 
 export type BetaAuthorizationReason =
+  | 'public_access'
   | 'email_signup'
   | 'existing_profile'
   | 'existing_plants'
@@ -329,7 +302,7 @@ async function hasExistingUserRow(params: {
       throw new BetaInviteError(
         503,
         'BETA_CHECK_UNAVAILABLE',
-        'Unable to verify closed-beta access right now. Please try again.',
+        'Unable to verify account status right now. Please try again.',
       );
     }
     const rows = (await resp.json().catch(() => null)) as unknown;
@@ -339,7 +312,7 @@ async function hasExistingUserRow(params: {
     throw new BetaInviteError(
       503,
       'BETA_CHECK_UNAVAILABLE',
-      'Unable to verify closed-beta access right now. Please try again.',
+      'Unable to verify account status right now. Please try again.',
     );
   } finally {
     clearTimeout(timer);
@@ -347,10 +320,8 @@ async function hasExistingUserRow(params: {
 }
 
 /**
- * Verifies whether an authenticated user is authorized for closed-beta access.
- * - Email/password users are already gated by POST /api/auth/signup before account creation.
- * - Existing Google OAuth users are preserved by checking existing `profiles` or `plants` rows.
- * - New Google OAuth registrations without an existing profile/plants must redeem a valid invite code.
+ * Public access mode: invite codes are no longer required for email or OAuth sign-in.
+ * Preserves profile/plant checks if explicitly queried, always authorizing authenticated users.
  */
 export async function checkUserBetaAuthorization(params: {
   userId: string;
@@ -359,58 +330,11 @@ export async function checkUserBetaAuthorization(params: {
   isOAuthUser?: boolean;
   fetcher?: typeof fetch;
 }): Promise<{ authorized: boolean; reason: BetaAuthorizationReason }> {
+  void hasExistingUserRow;
   if (!params.isOAuthUser) {
     return { authorized: true, reason: 'email_signup' };
   }
-
-  const auth = (params.authHeader || '').trim();
-  if (!auth.startsWith('Bearer ')) {
-    throw new BetaInviteError(401, 'UNAUTHORIZED', 'Authentication required.');
-  }
-
-  const cfg = requireSupabaseAnonConfig();
-  const doFetch = params.fetcher ?? fetch;
-  const uidEnc = encodeURIComponent(params.userId);
-
-  const hasProfile = await hasExistingUserRow({
-    cfg,
-    authHeader: auth,
-    table: 'profiles',
-    filterQuery: `id=eq.${uidEnc}`,
-    fetcher: doFetch,
-  });
-  if (hasProfile) {
-    return { authorized: true, reason: 'existing_profile' };
-  }
-
-  const hasPlants = await hasExistingUserRow({
-    cfg,
-    authHeader: auth,
-    table: 'plants',
-    filterQuery: `user_id=eq.${uidEnc}`,
-    fetcher: doFetch,
-  });
-  if (hasPlants) {
-    return { authorized: true, reason: 'existing_plants' };
-  }
-
-  const metaCode = typeof params.userMetaInviteCode === 'string' ? normalizeInviteCode(params.userMetaInviteCode) : '';
-  if (metaCode.length >= 4 && metaCode.length <= 64) {
-    try {
-      const redeemRes = await redeemBetaInviteCode({
-        inviteCode: metaCode,
-        authHeader: auth,
-        fetcher: doFetch,
-      });
-      if (redeemRes.redeemed) {
-        return { authorized: true, reason: 'invite_redeemed' };
-      }
-    } catch {
-      // Fall through to invite_required if redemption fails or code is invalid
-    }
-  }
-
-  return { authorized: false, reason: 'invite_required' };
+  return { authorized: true, reason: 'public_access' };
 }
 
 /**

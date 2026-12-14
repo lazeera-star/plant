@@ -38,6 +38,7 @@ import {
   resolveMobileNotificationUiState,
 } from '../lib/mobileNotificationPlatform';
 import { play, useSoundPreferences } from '../lib/sound';
+import { isDemoAuthUser } from '../lib/demoAuth';
 import {
   updateSupabasePassword,
   type SupabasePlantRow,
@@ -971,6 +972,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
                 {isHi
                   ? `साइन-इन खाता: ${user.email || user.id}`
                   : `Signed in as ${user.email || user.id}`}
+                {isDemoAuthUser(user) ? (isHi ? ' · डेमो OTP मोड' : ' · Demo OTP Mode') : ''}
               </p>
             </div>
           </div>
@@ -992,43 +994,47 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
             : 'Your plants and private photos are stored in your account. Scan photos and assistant messages are sent to Google Gemini. Caretaker phone numbers are third-party data you can remove at any time.'}
         </p>
 
-        <form onSubmit={(e) => void handlePasswordUpdate(e)} className="flex flex-wrap items-end gap-3">
-          <div className="flex-1 min-w-[200px]">
-            <label className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1">
-              {isHi ? 'खाते का पासवर्ड बदलें' : 'Update Account Password'}
-            </label>
-            <input
-              type="password"
-              minLength={8}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder={isHi ? 'नया पासवर्ड (कम से कम 8 अक्षर)' : 'New password (min 8 chars)'}
-              className="w-full rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3.5 py-2.5 text-sm min-h-[48px]"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={pwBusy || newPassword.length < 8}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] min-h-[48px] disabled:opacity-60"
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>
-              {pwBusy
-                ? isHi
-                  ? 'अपडेट हो रहा है...'
-                  : 'Updating...'
-                : isHi
-                ? 'पासवर्ड अपडेट करें'
-                : 'Update Password'}
-            </span>
-          </button>
-        </form>
+        {!isDemoAuthUser(user) && (
+          <>
+            <form onSubmit={(e) => void handlePasswordUpdate(e)} className="flex flex-wrap items-end gap-3">
+              <div className="flex-1 min-w-[200px]">
+                <label className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1">
+                  {isHi ? 'खाते का पासवर्ड बदलें' : 'Update Account Password'}
+                </label>
+                <input
+                  type="password"
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder={isHi ? 'नया पासवर्ड (कम से कम 8 अक्षर)' : 'New password (min 8 chars)'}
+                  className="w-full rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3.5 py-2.5 text-sm min-h-[48px]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={pwBusy || newPassword.length < 8}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] min-h-[48px] disabled:opacity-60"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>
+                  {pwBusy
+                    ? isHi
+                      ? 'अपडेट हो रहा है...'
+                      : 'Updating...'
+                    : isHi
+                    ? 'पासवर्ड अपडेट करें'
+                    : 'Update Password'}
+                </span>
+              </button>
+            </form>
 
-        {pwMsg && (
-          <p className="text-xs font-medium text-[#123524] dark:text-[#9BB39E]">{pwMsg}</p>
-        )}
-        {pwErr && (
-          <p className="text-xs font-medium text-[#B34B2D] dark:text-[#F4A088]">{pwErr}</p>
+            {pwMsg && (
+              <p className="text-xs font-medium text-[#123524] dark:text-[#9BB39E]">{pwMsg}</p>
+            )}
+            {pwErr && (
+              <p className="text-xs font-medium text-[#B34B2D] dark:text-[#F4A088]">{pwErr}</p>
+            )}
+          </>
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#DED7C6] dark:border-[#2A3830]">

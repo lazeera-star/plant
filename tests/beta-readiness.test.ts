@@ -140,12 +140,19 @@ describe('Closed beta readiness: invites, quotas, privacy, and health', () => {
     expect(res.json.ok).toBe(true);
   });
 
-  it('POST /api/auth/signup rejects invalid or already-used invite codes with 403', async () => {
+  it('POST /api/auth/signup allows public sign-up without an invite code', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
-      new Response(JSON.stringify(false), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }),
+      new Response(
+        JSON.stringify({
+          access_token: 'test-access-token',
+          refresh_token: 'test-refresh-token',
+          user: { id: 'user-public-1', email: 'friend@example.com' },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
     );
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
@@ -153,64 +160,43 @@ describe('Closed beta readiness: invites, quotas, privacy, and health', () => {
       email: 'friend@example.com',
       password: 'super-safe-password',
       displayName: 'Asha',
-      inviteCode: 'PLANT-FAKE-0000',
-    });
-
-    expect(res.status).toBe(403);
-    expect(res.json.ok).toBe(false);
-    expect(res.json.error?.code).toBe('INVALID_INVITE_CODE');
-    // Must stop before calling Supabase /auth/v1/signup
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String(fetchMock.mock.calls[0][0])).toContain('/rest/v1/rpc/check_beta_invite_code');
-  });
-
-  it('POST /api/auth/signup verifies invite code on server, signs up, and redeems code', async () => {
-    const fetchMock = vi
-      .fn()
-      // 1) check_beta_invite_code -> true
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(true), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      )
-      // 2) /auth/v1/signup -> returns session
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            access_token: 'test-access-token',
-            refresh_token: 'test-refresh-token',
-            user: { id: 'user-beta-1', email: 'friend@example.com' },
-          }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          },
-        ),
-      )
-      // 3) redeem_beta_invite_code -> true
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(true), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      );
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    const res = await sendLocalJson(server!, 'POST', '/api/auth/signup', {
-      email: 'friend@example.com',
-      password: 'super-safe-password',
-      displayName: 'Asha',
-      inviteCode: 'plant-fern-7429',
     });
 
     expect(res.status).toBe(201);
     expect(res.json.ok).toBe(true);
-    expect(res.json.data?.inviteRedeemed).toBe(true);
+    expect(res.json.data?.inviteRedeemed).toBe(false);
     expect(res.json.data?.needsEmailConfirmation).toBe(false);
     expect(res.json.data?.session?.access_token).toBe('test-access-token');
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(String(fetchMock.mock.calls[2][0])).toContain('/rest/v1/rpc/redeem_beta_invite_code');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/auth/v1/signup');
+  });
+
+  it('POST /api/auth/signup also succeeds when an optional inviteCode is omitted or supplied', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          user: { id: 'user-public-2', email: 'newuser@example.com' },
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      ),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const res = await sendLocalJson(server!, 'POST', '/api/auth/signup', {
+      email: 'newuser@example.com',
+      password: 'super-safe-password',
+      displayName: 'Kabir',
+      inviteCode: 'OPTIONAL-CODE',
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.json.ok).toBe(true);
+    expect(res.json.data?.needsEmailConfirmation).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/auth/v1/signup');
   });
 
   it('POST /api/invites/redeem requires authentication (401 when logged out)', async () => {

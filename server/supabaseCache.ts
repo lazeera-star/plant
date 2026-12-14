@@ -317,6 +317,15 @@ export interface PlantCatalogRow {
   id?: string;
   common_name?: string;
   scientific_name?: string;
+  hindi_name?: string;
+  kannada_name?: string;
+  regional_names?: string;
+  native_region?: string;
+  growth_habit?: string;
+  flowering_fruiting_season?: string;
+  common_pests_diseases?: string;
+  propagation_method?: string;
+  synonyms?: string[];
   family?: string;
   category?: string;
   care_summary?: string;
@@ -334,6 +343,8 @@ export interface PlantCatalogRow {
   pet_safe?: boolean;
   toxicity_to_pets?: string;
   indoor_outdoor?: string;
+  source_url?: string;
+  source_attribution?: string;
 }
 
 function sanitizePostgrestOrValue(raw: string): string {

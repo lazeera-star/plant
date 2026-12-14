@@ -34,6 +34,10 @@ const hi: TranslationSchema = {
     signOut: 'साइन आउट',
     authErrorGeneric: 'प्रमाणीकरण विफल रहा। कृपया अपना विवरण जांचें।',
     passwordMinHint: 'कम से कम 8 अक्षर और संख्याएं उपयोग करें।',
+    publicAccessBadge: 'सार्वजनिक पहुँच · OTP और खाता साइन-इन',
+    demoOtpTab: 'डेमो OTP',
+    emailOtpTab: 'ईमेल OTP',
+    passwordTab: 'पासवर्ड',
   },
   onboarding: {
     title: 'अपनी दैनिक दिनचर्या सेट करें',

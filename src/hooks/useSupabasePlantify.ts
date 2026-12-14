@@ -8,18 +8,12 @@ import {
 } from '../lib/apiClient';
 import {
   addDaysToYYYYMMDD,
-  authorizeOAuthBetaInvite,
-  cancelPendingBetaOAuth,
-  checkBetaAccessStatus,
-  clearPendingOAuthInviteCode,
   computeNextDueDateOnDone,
   createDefaultSchedule,
   filterDueTodayPlants,
   formatTaskTypeLabel,
   getLocalTodayYYYYMMDD,
-  getPendingOAuthInviteCode,
   getSupabaseAuthHeaders,
-  isOAuthOnlySupabaseUser,
   isSupabaseConfigured,
   requireSupabaseClient,
   signOutSupabase,
@@ -27,6 +21,20 @@ import {
   type SupabasePlantRow,
   type SupabaseProfileRow,
 } from '../lib/supabase';
+import {
+  clearDemoUserStorage,
+  deleteDemoPlantRow,
+  getActiveDemoUser,
+  insertDemoPlantRow,
+  isDemoAuthUser,
+  readDemoPlantRows,
+  saveDemoProfileCaretaker,
+  saveDemoProfileOwnerName,
+  signOutDemoSession,
+  subscribeDemoAuth,
+  syncDemoProfileRow,
+  updateDemoPlantRow,
+} from '../lib/demoAuth';
 import {
   dispatchDueOfflineReminders,
   notifyServiceWorkerScheduleRefresh,
@@ -561,6 +569,10 @@ export function useSupabasePlantify() {
   }, []);
 
   const ensureAuthenticatedUser = useCallback(async (): Promise<User> => {
+    const demoUser = getActiveDemoUser();
+    if (demoUser) {
+      return demoUser;
+    }
     const client = requireSupabaseClient();
     const { data, error: authErr } = await client.auth.getUser();
     if (authErr || !data.user) {
@@ -597,6 +609,12 @@ export function useSupabasePlantify() {
   );
 
   const fetchRealPlants = useCallback(async (uid: string): Promise<SupabasePlantRow[]> => {
+    if (uid.startsWith('demo_')) {
+      const demoRows = readDemoPlantRows(uid);
+      setPlantRows(demoRows);
+      setLastSyncedAt(new Date().toISOString());
+      return demoRows;
+    }
     const client = requireSupabaseClient();
     const useImageCol = supportsImageUrlColumnRef.current;
 
@@ -649,6 +667,11 @@ export function useSupabasePlantify() {
   }, [withTimeout]);
 
   const syncProfileOnLogin = useCallback(async (authUser: User): Promise<SupabaseProfileRow | null> => {
+    if (isDemoAuthUser(authUser)) {
+      const demoRow = syncDemoProfileRow(authUser);
+      setProfileRow(demoRow);
+      return demoRow;
+    }
     const client = requireSupabaseClient();
     let hasFullNameCol = supportsFullNameColumnRef.current;
     const firstSelect = await withTimeout(
@@ -748,15 +771,8 @@ export function useSupabasePlantify() {
     return row;
   }, [withTimeout]);
 
-  // Load initial authenticated user + real data & listen to Supabase Auth state changes
+  // Load initial authenticated user + real data & listen to Supabase Auth + Demo OTP state changes
   useEffect(() => {
-    if (!isSupabaseConfigured) {
-      setAuthReady(true);
-      setUser(null);
-      return;
-    }
-
-    const client = requireSupabaseClient();
     let mounted = true;
     const pendingTimers: number[] = [];
 
@@ -790,53 +806,9 @@ export function useSupabasePlantify() {
       }
       setError(null);
       try {
-        // Closed-beta gate for OAuth sign-ins BEFORE auto-creating a profile row:
-        // Existing users (profile or plants already exist) pass straight through;
-        // brand-new unauthorized Google accounts are held on the invite verification screen.
-        if (isOAuthOnlySupabaseUser(nextUser) && !alreadyLoadedSameUser) {
-          try {
-            const betaStatus = await withTimeout(
-              checkBetaAccessStatus(),
-              8000,
-              'Verifying closed-beta access timed out. Please try again.',
-            );
-            if (!mounted || loadSeqRef.current !== seq) return;
-            if (!betaStatus.authorized) {
-              const pendingCode = getPendingOAuthInviteCode();
-              let activated = false;
-              if (pendingCode) {
-                try {
-                  const res = await authorizeOAuthBetaInvite(pendingCode);
-                  activated = Boolean(res.authorized);
-                  clearPendingOAuthInviteCode();
-                } catch {
-                  clearPendingOAuthInviteCode();
-                }
-              }
-              if (!activated) {
-                setBetaInviteRequired(true);
-                setBetaCheckError(null);
-                setLoading(false);
-                return;
-              }
-            }
-            setBetaInviteRequired(false);
-            setBetaCheckError(null);
-          } catch (betaErr) {
-            if (!mounted || loadSeqRef.current !== seq) return;
-            setBetaInviteRequired(true);
-            setBetaCheckError(
-              betaErr instanceof Error
-                ? betaErr.message
-                : 'Unable to verify closed-beta access right now. Please try again.',
-            );
-            setLoading(false);
-            return;
-          }
-        } else {
-          setBetaInviteRequired(false);
-          setBetaCheckError(null);
-        }
+        // Public access mode: no closed-beta invite code gate for email or OAuth users.
+        setBetaInviteRequired(false);
+        setBetaCheckError(null);
 
         const storedExtras = readJsonStorage<Record<string, LocalPlantExtras>>(
           `${EXTRAS_KEY_PREFIX}${nextUser.id}`,
@@ -897,44 +869,23 @@ export function useSupabasePlantify() {
 
         if (!mounted || loadSeqRef.current !== seq) return;
         loadedUserIdRef.current = nextUser.id;
+        void inviteRedeemedUsersRef.current;
 
-        // If the user signed up with a beta invite code and confirmed via email, mark it redeemed once.
-        const pendingInviteCode =
-          typeof nextUser.user_metadata?.invite_code === 'string'
-            ? nextUser.user_metadata.invite_code.trim()
-            : '';
-        if (pendingInviteCode && !inviteRedeemedUsersRef.current.has(nextUser.id)) {
-          inviteRedeemedUsersRef.current.add(nextUser.id);
-          void getSupabaseAuthHeaders()
-            .then((headers) =>
-              apiFetchJson('/api/invites/redeem', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Accept: 'application/json',
-                  ...headers,
-                },
-                body: JSON.stringify({ inviteCode: pendingInviteCode }),
-              }),
-            )
-            .catch(() => {
-              // Non-blocking: invite may already be redeemed at sign-up time
-            });
-        }
-
-        // One-time migration moving any legacy base64 photos from plants.image_url & localStorage into private storage
-        void migrateLegacyBase64PhotosOnce({
-          userId: nextUser.id,
-          plantRows: loadedPlantRows,
-          extrasMap: storedExtras,
-          healthHistory: storedHealth,
-          supportsImageUrlColumn: supportsImageUrlColumnRef.current,
-          onUpdatePlantImageUrl: async (plantId, storagePath) => {
-            const { error: migErr } = await client
-              .from('plants')
-              .update({ image_url: storagePath })
-              .eq('id', plantId)
-              .eq('user_id', nextUser.id);
+        if (!isDemoAuthUser(nextUser)) {
+          const client = requireSupabaseClient();
+          // One-time migration moving any legacy base64 photos from plants.image_url & localStorage into private storage
+          void migrateLegacyBase64PhotosOnce({
+            userId: nextUser.id,
+            plantRows: loadedPlantRows,
+            extrasMap: storedExtras,
+            healthHistory: storedHealth,
+            supportsImageUrlColumn: supportsImageUrlColumnRef.current,
+            onUpdatePlantImageUrl: async (plantId, storagePath) => {
+              const { error: migErr } = await client
+                .from('plants')
+                .update({ image_url: storagePath })
+                .eq('id', plantId)
+                .eq('user_id', nextUser.id);
             if (!migErr && mounted) {
               setPlantRows((prev) =>
                 prev.map((row) => (row.id === plantId ? { ...row, image_url: storagePath } : row)),
@@ -950,17 +901,18 @@ export function useSupabasePlantify() {
             setPlantExtrasMap(sanitizedMap);
             writeJsonStorage(`${EXTRAS_KEY_PREFIX}${nextUser.id}`, sanitizedMap);
           },
-          onPersistHealthHistory: (nextHealth) => {
-            if (!mounted) return;
-            const sanitizedHealth = nextHealth.map((h) =>
-              isBase64ImageDataUrl(h.photoDataUrl) ? { ...h, photoDataUrl: undefined } : h,
-            );
-            setHealthHistory(sanitizedHealth);
-            writeJsonStorage(`${HEALTH_KEY_PREFIX}${nextUser.id}`, sanitizedHealth);
-          },
-        }).catch(() => {
-          // Non-blocking background migration; will retry on next launch if offline
-        });
+            onPersistHealthHistory: (nextHealth) => {
+              if (!mounted) return;
+              const sanitizedHealth = nextHealth.map((h) =>
+                isBase64ImageDataUrl(h.photoDataUrl) ? { ...h, photoDataUrl: undefined } : h,
+              );
+              setHealthHistory(sanitizedHealth);
+              writeJsonStorage(`${HEALTH_KEY_PREFIX}${nextUser.id}`, sanitizedHealth);
+            },
+          }).catch(() => {
+            // Non-blocking background migration; will retry on next launch if offline
+          });
+        }
       } catch (err) {
         if (mounted && loadSeqRef.current === seq) {
           setError(err instanceof Error ? err.message : 'Unable to load Supabase user data.');
@@ -972,7 +924,45 @@ export function useSupabasePlantify() {
       }
     };
 
+    const unsubscribeDemo = subscribeDemoAuth((demoUser) => {
+      if (!mounted) return;
+      if (demoUser) {
+        void loadSessionData(demoUser);
+      } else if (!isSupabaseConfigured) {
+        void loadSessionData(null);
+      } else {
+        const client = requireSupabaseClient();
+        void client.auth.getUser().then(({ data }) => {
+          if (mounted) void loadSessionData(data.user ?? null);
+        });
+      }
+    });
+
+    if (!isSupabaseConfigured) {
+      const activeDemo = getActiveDemoUser();
+      if (activeDemo) {
+        void loadSessionData(activeDemo);
+      } else {
+        setAuthReady(true);
+        setUser(null);
+      }
+      return () => {
+        mounted = false;
+        unsubscribeDemo();
+        for (const timerId of pendingTimers) {
+          window.clearTimeout(timerId);
+        }
+      };
+    }
+
+    const client = requireSupabaseClient();
+
     void (async () => {
+      const activeDemo = getActiveDemoUser();
+      if (activeDemo) {
+        await loadSessionData(activeDemo);
+        return;
+      }
       try {
         const { data } = await withTimeout(
           client.auth.getUser(),
@@ -994,6 +984,9 @@ export function useSupabasePlantify() {
       // Defer Supabase queries off the auth lock callback to prevent JS v2 auth deadlocks
       const timerId = window.setTimeout(() => {
         if (!mounted) return;
+        if (getActiveDemoUser() && !nextUser) {
+          return;
+        }
         if (event === 'INITIAL_SESSION' && loadedUserIdRef.current && nextUser?.id === loadedUserIdRef.current) {
           return;
         }
@@ -1005,6 +998,7 @@ export function useSupabasePlantify() {
 
     return () => {
       mounted = false;
+      unsubscribeDemo();
       for (const timerId of pendingTimers) {
         window.clearTimeout(timerId);
       }
@@ -1015,6 +1009,12 @@ export function useSupabasePlantify() {
   const saveCaretakerDetails = useCallback(
     async (caretakerName: string, caretakerPhone: string): Promise<SupabaseProfileRow> => {
       const activeUser = await ensureAuthenticatedUser();
+      if (isDemoAuthUser(activeUser)) {
+        const row = saveDemoProfileCaretaker(activeUser.id, caretakerName, caretakerPhone);
+        setProfileRow(row);
+        setLastSyncedAt(row.updated_at || new Date().toISOString());
+        return row;
+      }
       const client = requireSupabaseClient();
       const trimmedName = caretakerName.trim();
       const trimmedPhone = caretakerPhone.trim();
@@ -1125,6 +1125,12 @@ export function useSupabasePlantify() {
 
   const removeCaretakerDetails = useCallback(async (): Promise<SupabaseProfileRow> => {
     const activeUser = await ensureAuthenticatedUser();
+    if (isDemoAuthUser(activeUser)) {
+      const row = saveDemoProfileCaretaker(activeUser.id, '', '');
+      setProfileRow(row);
+      setLastSyncedAt(row.updated_at || new Date().toISOString());
+      return row;
+    }
     const client = requireSupabaseClient();
     const nowIso = new Date().toISOString();
 
@@ -1231,9 +1237,27 @@ export function useSupabasePlantify() {
   const saveOwnerName = useCallback(
     async (fullName: string): Promise<string> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
       const trimmed = fullName.trim().slice(0, 100);
       const nowIso = new Date().toISOString();
+
+      if (isDemoAuthUser(activeUser)) {
+        const row = saveDemoProfileOwnerName(activeUser.id, trimmed);
+        setProfileRow(row);
+        setOwnerNamePref(trimmed);
+        if (trimmed) {
+          setOwnerNamePromptDismissed(true);
+        }
+        const prevPrefs = readJsonStorage<Record<string, unknown>>(`${PREFS_KEY_PREFIX}${activeUser.id}`, {});
+        writeJsonStorage(`${PREFS_KEY_PREFIX}${activeUser.id}`, {
+          ...prevPrefs,
+          ownerName: trimmed,
+          ...(trimmed ? { ownerNamePromptDismissed: true } : {}),
+        });
+        setLastSyncedAt(nowIso);
+        return trimmed;
+      }
+
+      const client = requireSupabaseClient();
 
       const updatedUser = await updateSupabaseOwnerName(trimmed);
       if (updatedUser) {
@@ -1346,6 +1370,10 @@ export function useSupabasePlantify() {
       }
 
       if (!supportsImageUrlColumn || existingRow?.image_url === cleanUrl) return;
+      if (isDemoAuthUser(user)) {
+        updateDemoPlantRow(user.id, plantId, { image_url: cleanUrl });
+        return;
+      }
       try {
         const client = requireSupabaseClient();
         const { error: updateErr } = await client
@@ -1374,7 +1402,7 @@ export function useSupabasePlantify() {
       extras?: LocalPlantExtras;
     }): Promise<SupabasePlantRow> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
+      const isDemo = isDemoAuthUser(activeUser);
 
       const freq = Math.max(1, Math.round(Number(params.frequency_days) || 7));
       const dueDate =
@@ -1385,8 +1413,8 @@ export function useSupabasePlantify() {
       let candidateImage = params.image_url || params.extras?.photoDataUrl;
       let resolvedExtras: LocalPlantExtras | undefined = params.extras ? { ...params.extras } : undefined;
 
-      // Upload user-provided base64 photos to the private `plant-photos` bucket and store ONLY the path
-      if (candidateImage && isBase64ImageDataUrl(candidateImage)) {
+      // Upload user-provided base64 photos to the private `plant-photos` bucket (real Supabase users only)
+      if (!isDemo && candidateImage && isBase64ImageDataUrl(candidateImage)) {
         try {
           const uploadedPath = await uploadPrivatePlantPhoto({
             userId: activeUser.id,
@@ -1443,6 +1471,22 @@ export function useSupabasePlantify() {
         next_due_date: dueDate,
         completed_today: false,
       };
+
+      if (isDemo) {
+        const createdDemo = insertDemoPlantRow(activeUser.id, {
+          ...baseInsert,
+          ...(isCacheableImageUrlForSupabase(candidateImage)
+            ? { image_url: candidateImage!.trim() }
+            : {}),
+        });
+        if (resolvedExtras) {
+          persistExtraForPlant(activeUser.id, createdDemo.id, resolvedExtras);
+        }
+        await fetchRealPlants(activeUser.id);
+        return createdDemo;
+      }
+
+      const client = requireSupabaseClient();
       const withImageInsert =
         supportsImageUrlColumn && isCacheableImageUrlForSupabase(candidateImage)
           ? { ...baseInsert, image_url: candidateImage!.trim() }
@@ -1513,7 +1557,6 @@ export function useSupabasePlantify() {
   const waterPlantWithUndo = useCallback(
     async (plantOrTaskId: string): Promise<WaterUndoSnapshot | null> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
       const row = plantRows.find((p) => p.id === plantOrTaskId);
       if (!row) return null;
 
@@ -1558,17 +1601,25 @@ export function useSupabasePlantify() {
       });
 
       try {
-        const { error: updateErr } = await client
-          .from('plants')
-          .update({
+        if (isDemoAuthUser(activeUser)) {
+          updateDemoPlantRow(activeUser.id, row.id, {
             next_due_date: nextDueDate,
             completed_today: false,
-          })
-          .eq('id', row.id)
-          .eq('user_id', activeUser.id);
+          });
+        } else {
+          const client = requireSupabaseClient();
+          const { error: updateErr } = await client
+            .from('plants')
+            .update({
+              next_due_date: nextDueDate,
+              completed_today: false,
+            })
+            .eq('id', row.id)
+            .eq('user_id', activeUser.id);
 
-        if (updateErr) {
-          throw new Error(updateErr.message);
+          if (updateErr) {
+            throw new Error(updateErr.message);
+          }
         }
 
         await fetchRealPlants(activeUser.id);
@@ -1603,7 +1654,6 @@ export function useSupabasePlantify() {
   const undoWaterPlant = useCallback(
     async (snapshot: WaterUndoSnapshot): Promise<void> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
       const prevPlantRows = plantRows;
       const currentExtras = plantExtrasMap[snapshot.plantId];
       const currentOverride = taskOverridesMap[snapshot.plantId] ?? null;
@@ -1627,17 +1677,25 @@ export function useSupabasePlantify() {
       persistTaskOverride(activeUser.id, snapshot.plantId, snapshot.prevOverride ?? null);
 
       try {
-        const { error: updateErr } = await client
-          .from('plants')
-          .update({
+        if (isDemoAuthUser(activeUser)) {
+          updateDemoPlantRow(activeUser.id, snapshot.plantId, {
             next_due_date: snapshot.prevNextDueDate,
             completed_today: snapshot.prevCompletedToday,
-          })
-          .eq('id', snapshot.plantId)
-          .eq('user_id', activeUser.id);
+          });
+        } else {
+          const client = requireSupabaseClient();
+          const { error: updateErr } = await client
+            .from('plants')
+            .update({
+              next_due_date: snapshot.prevNextDueDate,
+              completed_today: snapshot.prevCompletedToday,
+            })
+            .eq('id', snapshot.plantId)
+            .eq('user_id', activeUser.id);
 
-        if (updateErr) {
-          throw new Error(updateErr.message);
+          if (updateErr) {
+            throw new Error(updateErr.message);
+          }
         }
 
         await fetchRealPlants(activeUser.id);
@@ -1771,7 +1829,6 @@ export function useSupabasePlantify() {
       snoozeLabel?: string,
     ): Promise<ScheduleUndoSnapshot | null> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
       const row = plantRows.find((p) => p.id === plantId);
       if (!row) return null;
 
@@ -1787,17 +1844,25 @@ export function useSupabasePlantify() {
         ? newDate
         : addDaysToYYYYMMDD(getLocalTodayYYYYMMDD(new Date(), schedule?.timezone), 1);
 
-      const { error: updateErr } = await client
-        .from('plants')
-        .update({
+      if (isDemoAuthUser(activeUser)) {
+        updateDemoPlantRow(activeUser.id, plantId, {
           next_due_date: safeDate,
           completed_today: false,
-        })
-        .eq('id', plantId)
-        .eq('user_id', activeUser.id);
+        });
+      } else {
+        const client = requireSupabaseClient();
+        const { error: updateErr } = await client
+          .from('plants')
+          .update({
+            next_due_date: safeDate,
+            completed_today: false,
+          })
+          .eq('id', plantId)
+          .eq('user_id', activeUser.id);
 
-      if (updateErr) {
-        throw new Error(updateErr.message);
+        if (updateErr) {
+          throw new Error(updateErr.message);
+        }
       }
 
       const nextOverride: TaskScheduleOverride = {
@@ -1888,7 +1953,6 @@ export function useSupabasePlantify() {
   const keepOriginalSchedule = useCallback(
     async (plantId: string, originalDate?: string): Promise<ScheduleUndoSnapshot | null> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
       const row = plantRows.find((p) => p.id === plantId);
       if (!row) return null;
 
@@ -1903,17 +1967,25 @@ export function useSupabasePlantify() {
       const safeOriginalDate =
         originalDate && /^\d{4}-\d{2}-\d{2}$/.test(originalDate) ? originalDate : row.next_due_date;
 
-      const { error: updateErr } = await client
-        .from('plants')
-        .update({
+      if (isDemoAuthUser(activeUser)) {
+        updateDemoPlantRow(activeUser.id, plantId, {
           next_due_date: safeOriginalDate,
           completed_today: false,
-        })
-        .eq('id', plantId)
-        .eq('user_id', activeUser.id);
+        });
+      } else {
+        const client = requireSupabaseClient();
+        const { error: updateErr } = await client
+          .from('plants')
+          .update({
+            next_due_date: safeOriginalDate,
+            completed_today: false,
+          })
+          .eq('id', plantId)
+          .eq('user_id', activeUser.id);
 
-      if (updateErr) {
-        throw new Error(updateErr.message);
+        if (updateErr) {
+          throw new Error(updateErr.message);
+        }
       }
 
       persistTaskOverride(activeUser.id, plantId, {
@@ -1934,18 +2006,25 @@ export function useSupabasePlantify() {
   const undoScheduleChange = useCallback(
     async (snapshot: ScheduleUndoSnapshot): Promise<void> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
-      const { error: updateErr } = await client
-        .from('plants')
-        .update({
+      if (isDemoAuthUser(activeUser)) {
+        updateDemoPlantRow(activeUser.id, snapshot.plantId, {
           next_due_date: snapshot.prevNextDueDate,
           completed_today: false,
-        })
-        .eq('id', snapshot.plantId)
-        .eq('user_id', activeUser.id);
+        });
+      } else {
+        const client = requireSupabaseClient();
+        const { error: updateErr } = await client
+          .from('plants')
+          .update({
+            next_due_date: snapshot.prevNextDueDate,
+            completed_today: false,
+          })
+          .eq('id', snapshot.plantId)
+          .eq('user_id', activeUser.id);
 
-      if (updateErr) {
-        throw new Error(updateErr.message);
+        if (updateErr) {
+          throw new Error(updateErr.message);
+        }
       }
 
       persistTaskOverride(activeUser.id, snapshot.plantId, snapshot.prevOverride ?? null);
@@ -1962,7 +2041,7 @@ export function useSupabasePlantify() {
       nextDueDateOverride?: string,
     ): Promise<void> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
+      const isDemo = isDemoAuthUser(activeUser);
       const existing = plantRows.find((p) => p.id === plantId);
       if (!existing) return;
 
@@ -1973,7 +2052,7 @@ export function useSupabasePlantify() {
       );
 
       let storedPhotoRef = plantPatch.photoDataUrl;
-      if (storedPhotoRef && isBase64ImageDataUrl(storedPhotoRef)) {
+      if (!isDemo && storedPhotoRef && isBase64ImageDataUrl(storedPhotoRef)) {
         storedPhotoRef = await uploadPrivatePlantPhoto({
           userId: activeUser.id,
           dataUrl: storedPhotoRef,
@@ -1989,29 +2068,43 @@ export function useSupabasePlantify() {
       if (nextDueDateOverride && /^\d{4}-\d{2}-\d{2}$/.test(nextDueDateOverride)) {
         updateBody.next_due_date = nextDueDateOverride;
       }
-      if (supportsImageUrlColumn && isCacheableImageUrlForSupabase(storedPhotoRef)) {
+      if ((isDemo || supportsImageUrlColumn) && isCacheableImageUrlForSupabase(storedPhotoRef)) {
         updateBody.image_url = storedPhotoRef!.trim();
       }
 
-      let { error: updateErr } = await client
-        .from('plants')
-        .update(updateBody)
-        .eq('id', plantId)
-        .eq('user_id', activeUser.id);
-
-      if (updateErr && 'image_url' in updateBody && isMissingImageUrlColumnError(updateErr)) {
-        setSupportsImageUrlColumn(false);
-        delete updateBody.image_url;
-        const retry = await client
+      if (isDemo) {
+        updateDemoPlantRow(activeUser.id, plantId, {
+          name: nextName,
+          frequency_days: nextFreq,
+          ...(nextDueDateOverride && /^\d{4}-\d{2}-\d{2}$/.test(nextDueDateOverride)
+            ? { next_due_date: nextDueDateOverride }
+            : {}),
+          ...(isCacheableImageUrlForSupabase(storedPhotoRef)
+            ? { image_url: storedPhotoRef!.trim() }
+            : {}),
+        });
+      } else {
+        const client = requireSupabaseClient();
+        let { error: updateErr } = await client
           .from('plants')
           .update(updateBody)
           .eq('id', plantId)
           .eq('user_id', activeUser.id);
-        updateErr = retry.error;
-      }
 
-      if (updateErr) {
-        throw new Error(updateErr.message);
+        if (updateErr && 'image_url' in updateBody && isMissingImageUrlColumnError(updateErr)) {
+          setSupportsImageUrlColumn(false);
+          delete updateBody.image_url;
+          const retry = await client
+            .from('plants')
+            .update(updateBody)
+            .eq('id', plantId)
+            .eq('user_id', activeUser.id);
+          updateErr = retry.error;
+        }
+
+        if (updateErr) {
+          throw new Error(updateErr.message);
+        }
       }
 
       persistExtraForPlant(activeUser.id, plantId, {
@@ -2118,12 +2211,18 @@ export function useSupabasePlantify() {
 
         if (params.applyFrequencyToPlant && guide.watering.frequencyDays > 0) {
           try {
-            const client = requireSupabaseClient();
-            await client
-              .from('plants')
-              .update({ frequency_days: guide.watering.frequencyDays })
-              .eq('id', params.plantId)
-              .eq('user_id', user.id);
+            if (isDemoAuthUser(user)) {
+              updateDemoPlantRow(user.id, params.plantId, {
+                frequency_days: guide.watering.frequencyDays,
+              });
+            } else {
+              const client = requireSupabaseClient();
+              await client
+                .from('plants')
+                .update({ frequency_days: guide.watering.frequencyDays })
+                .eq('id', params.plantId)
+                .eq('user_id', user.id);
+            }
             await fetchRealPlants(user.id);
           } catch {
             // Non-blocking frequency sync
@@ -2204,15 +2303,19 @@ export function useSupabasePlantify() {
   const deleteRealPlant = useCallback(
     async (plantId: string): Promise<void> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
-      const { error: deleteErr } = await client
-        .from('plants')
-        .delete()
-        .eq('id', plantId)
-        .eq('user_id', activeUser.id);
+      if (isDemoAuthUser(activeUser)) {
+        deleteDemoPlantRow(activeUser.id, plantId);
+      } else {
+        const client = requireSupabaseClient();
+        const { error: deleteErr } = await client
+          .from('plants')
+          .delete()
+          .eq('id', plantId)
+          .eq('user_id', activeUser.id);
 
-      if (deleteErr) {
-        throw new Error(deleteErr.message);
+        if (deleteErr) {
+          throw new Error(deleteErr.message);
+        }
       }
 
       await fetchRealPlants(activeUser.id);
@@ -2480,7 +2583,8 @@ export function useSupabasePlantify() {
   const addMultiplePlantsFromCatalog = useCallback(
     async (selections: CatalogBatchSelection[]): Promise<string[]> => {
       const activeUser = await ensureAuthenticatedUser();
-      const client = requireSupabaseClient();
+      const isDemo = isDemoAuthUser(activeUser);
+      const client = isDemo ? null : requireSupabaseClient();
       const today = getLocalTodayYYYYMMDD(new Date(), schedule?.timezone);
       const createdIds: string[] = [];
 
@@ -2537,28 +2641,40 @@ export function useSupabasePlantify() {
           next_due_date: calculatedDueDate,
           completed_today: false,
         };
-        const withImageInsert =
-          supportsImageUrlColumn && isCacheableImageUrlForSupabase(resolvedImageUrl)
-            ? { ...baseInsert, image_url: resolvedImageUrl.trim() }
-            : baseInsert;
 
-        let res = await client
-          .from('plants')
-          .insert(withImageInsert)
-          .select('id')
-          .single();
+        let createdId: string;
+        if (isDemo) {
+          const demoCreated = insertDemoPlantRow(activeUser.id, {
+            ...baseInsert,
+            ...(isCacheableImageUrlForSupabase(resolvedImageUrl)
+              ? { image_url: resolvedImageUrl.trim() }
+              : {}),
+          });
+          createdId = demoCreated.id;
+        } else {
+          const withImageInsert =
+            supportsImageUrlColumn && isCacheableImageUrlForSupabase(resolvedImageUrl)
+              ? { ...baseInsert, image_url: resolvedImageUrl.trim() }
+              : baseInsert;
 
-        if (res.error && 'image_url' in withImageInsert && isMissingImageUrlColumnError(res.error)) {
-          setSupportsImageUrlColumn(false);
-          res = await client
+          let res = await client!
             .from('plants')
-            .insert(baseInsert)
+            .insert(withImageInsert)
             .select('id')
             .single();
-        }
 
-        if (res.error) throw new Error(res.error.message);
-        const createdId = (res.data as { id: string }).id;
+          if (res.error && 'image_url' in withImageInsert && isMissingImageUrlColumnError(res.error)) {
+            setSupportsImageUrlColumn(false);
+            res = await client!
+              .from('plants')
+              .insert(baseInsert)
+              .select('id')
+              .single();
+          }
+
+          if (res.error) throw new Error(res.error.message);
+          createdId = (res.data as { id: string }).id;
+        }
         createdIds.push(createdId);
         persistExtraForPlant(activeUser.id, createdId, {
           scientificName: cg?.scientificName || item.scientificName,
@@ -2943,6 +3059,36 @@ export function useSupabasePlantify() {
   );
 
   const exportPersonalData = useCallback(async () => {
+    const activeUser = user || getActiveDemoUser();
+    if (isDemoAuthUser(activeUser)) {
+      const jsonText = JSON.stringify(
+        {
+          exportedAt: new Date().toISOString(),
+          demoMode: true,
+          user: { id: activeUser!.id, email: activeUser!.email || '' },
+          profile: profileRow,
+          plants: plantRows,
+          plantExtras: plantExtrasMap,
+          schedule,
+          careLogs,
+          healthHistory,
+          plantScans,
+        },
+        null,
+        2,
+      );
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `plantify-data-export-${getLocalTodayYYYYMMDD()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     const authHeaders = await getSupabaseAuthHeaders();
     if (!authHeaders.Authorization) {
       throw new Error('Please sign in to export your personal data.');
@@ -2973,7 +3119,7 @@ export function useSupabasePlantify() {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-  }, []);
+  }, [careLogs, healthHistory, plantExtrasMap, plantRows, plantScans, profileRow, schedule, user]);
 
   const deleteMyAccount = useCallback(
     async (confirmationText: string): Promise<void> => {
@@ -2981,27 +3127,32 @@ export function useSupabasePlantify() {
         throw new Error('Type "DELETE" exactly to confirm permanent account deletion.');
       }
       const activeUser = await ensureAuthenticatedUser();
-      const authHeaders = await getSupabaseAuthHeaders();
-      if (!authHeaders.Authorization) {
-        throw new Error('Please sign in again before deleting your account.');
+      if (isDemoAuthUser(activeUser)) {
+        await signOutDemoSession().catch(() => {});
+        clearDemoUserStorage(activeUser.id);
+      } else {
+        const authHeaders = await getSupabaseAuthHeaders();
+        if (!authHeaders.Authorization) {
+          throw new Error('Please sign in again before deleting your account.');
+        }
+
+        await apiFetchJson<{
+          deletedUserId: string;
+          deletedStorageFilesCount: number;
+          accountDeleted: boolean;
+        }>('/api/account/delete', {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ confirmation: 'DELETE' }),
+          timeoutMs: 30_000,
+        });
+
+        await signOutSupabase('local').catch(() => {});
       }
 
-      await apiFetchJson<{
-        deletedUserId: string;
-        deletedStorageFilesCount: number;
-        accountDeleted: boolean;
-      }>('/api/account/delete', {
-        method: 'POST',
-        headers: {
-          ...authHeaders,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ confirmation: 'DELETE' }),
-        timeoutMs: 30_000,
-      });
-
-      // Sign out and clear all browser caches, IndexedDB, localStorage, and in-memory state
-      await signOutSupabase('local').catch(() => {});
       clearClientPlantImageCache();
       clearSignedPhotoUrlCache();
       await wipeAllClientCachesAndStorage(activeUser.id);
@@ -3331,64 +3482,6 @@ export function useSupabasePlantify() {
     };
   }, [betaInviteRequired, flushOfflineOutbox, refreshOfflineMetaFromDexie, user]);
 
-  const completeOAuthBetaInvite = useCallback(
-    async (inviteCode: string): Promise<void> => {
-      const activeUser = await ensureAuthenticatedUser();
-      await authorizeOAuthBetaInvite(inviteCode);
-      clearPendingOAuthInviteCode();
-      setBetaInviteRequired(false);
-      setBetaCheckError(null);
-      setLoading(true);
-      try {
-        await withTimeout(
-          Promise.all([syncProfileOnLogin(activeUser), fetchRealPlants(activeUser.id)]),
-          8000,
-          'Loading your plants timed out. Tap Retry to try again.',
-        );
-        loadedUserIdRef.current = activeUser.id;
-      } finally {
-        setLoading(false);
-      }
-    },
-    [ensureAuthenticatedUser, fetchRealPlants, syncProfileOnLogin, withTimeout],
-  );
-
-  const retryBetaStatusCheck = useCallback(async (): Promise<void> => {
-    const activeUser = await ensureAuthenticatedUser();
-    setBetaCheckError(null);
-    const status = await withTimeout(
-      checkBetaAccessStatus(),
-      8000,
-      'Verifying closed-beta access timed out. Please try again.',
-    );
-    if (!status.authorized) {
-      setBetaInviteRequired(true);
-      return;
-    }
-    setBetaInviteRequired(false);
-    setLoading(true);
-    try {
-      await withTimeout(
-        Promise.all([syncProfileOnLogin(activeUser), fetchRealPlants(activeUser.id)]),
-        8000,
-        'Loading your plants timed out. Tap Retry to try again.',
-      );
-      loadedUserIdRef.current = activeUser.id;
-    } finally {
-      setLoading(false);
-    }
-  }, [ensureAuthenticatedUser, fetchRealPlants, syncProfileOnLogin, withTimeout]);
-
-  const cancelOAuthBetaInvite = useCallback(async (): Promise<void> => {
-    clearPendingOAuthInviteCode();
-    await cancelPendingBetaOAuth().catch(() => {});
-    await signOutSupabase('local').catch(() => {});
-    loadedUserIdRef.current = null;
-    setBetaInviteRequired(false);
-    setBetaCheckError(null);
-    setUser(null);
-  }, []);
-
   const offlineSyncState: OfflineSyncState = useMemo(
     () => ({
       isOnline,
@@ -3477,13 +3570,10 @@ export function useSupabasePlantify() {
     offlineSyncState,
     flushOfflineOutbox,
     syncOfflineRemindersNow,
-    completeOAuthBetaInvite,
-    retryBetaStatusCheck,
-    cancelOAuthBetaInvite,
     refreshPlants: async () => {
       setError(null);
       try {
-        let activeUser = user;
+        let activeUser = user || getActiveDemoUser();
         if (!activeUser && isSupabaseConfigured) {
           const client = requireSupabaseClient();
           const { data } = await withTimeout(

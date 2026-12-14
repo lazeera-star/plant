@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { BoundedTtlCache } from './boundedCache.ts';
-import { BetaInviteError, checkUserBetaAuthorization } from './invites.ts';
+import { DEMO_TOKEN_PREFIX, verifyDemoSessionToken } from './demoOtp.ts';
+import { BetaInviteError } from './invites.ts';
 
 export interface AuthenticatedUser {
   uid: string;
@@ -11,6 +12,7 @@ export interface AuthenticatedUser {
   provider?: string;
   providers?: string[];
   isOAuthUser?: boolean;
+  isDemo?: boolean;
   inviteCode?: string;
   displayName?: string;
 }
@@ -39,14 +41,6 @@ const BETA_AUTH_CACHE_TTL_MS = 5 * 60_000;
 const REVOCATION_CACHE_TTL_MS = 24 * 60 * 60_000;
 const MAX_AUTH_CACHE_ENTRIES = 2_000;
 
-const BETA_ONBOARDING_ALLOWED_PATHS = new Set([
-  '/api/auth/beta-status',
-  '/api/auth/beta-authorize',
-  '/api/auth/beta-cancel',
-  '/api/invites/redeem',
-  '/api/account/delete',
-]);
-
 const revokedBeforeByUid = new BoundedTtlCache<string, number>({
   maxEntries: MAX_AUTH_CACHE_ENTRIES,
   defaultTtlMs: REVOCATION_CACHE_TTL_MS,
@@ -58,6 +52,10 @@ const supabaseTokenCache = new BoundedTtlCache<string, AuthenticatedUser>({
 const betaAuthorizedByUid = new BoundedTtlCache<string, boolean>({
   maxEntries: MAX_AUTH_CACHE_ENTRIES,
   defaultTtlMs: BETA_AUTH_CACHE_TTL_MS,
+});
+const revokedTokens = new BoundedTtlCache<string, boolean>({
+  maxEntries: MAX_AUTH_CACHE_ENTRIES,
+  defaultTtlMs: REVOCATION_CACHE_TTL_MS,
 });
 
 function getSupabaseServerConfig(): { url: string; anonKey: string } | null {
@@ -225,7 +223,15 @@ export async function verifySupabaseBearerToken(
 export function clearAuthTokenCacheForTests(): void {
   supabaseTokenCache.clear();
   revokedBeforeByUid.clear();
+  revokedTokens.clear();
   betaAuthorizedByUid.clear();
+}
+
+export function revokeBearerToken(token: string): void {
+  if (!token) return;
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  revokedTokens.set(tokenHash, true, REVOCATION_CACHE_TTL_MS);
+  supabaseTokenCache.delete(tokenHash);
 }
 
 export function revokeSessionsForUid(uid: string): number {
@@ -270,6 +276,47 @@ export async function requireAuth(
   }
 
   try {
+    if (token.startsWith(DEMO_TOKEN_PREFIX)) {
+      const demoClaims = verifyDemoSessionToken(token);
+      if (!demoClaims) {
+        res.status(401).json({
+          ok: false,
+          error: {
+            code: 'UNAUTHORIZED',
+            message: 'Demo session token is invalid or expired. Please verify a new demo OTP.',
+          },
+        });
+        return;
+      }
+
+      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+      const revokedCutoff = revokedBeforeByUid.get(demoClaims.uid) ?? 0;
+      if (revokedTokens.get(tokenHash) || (revokedCutoff > 0 && demoClaims.iat < revokedCutoff)) {
+        res.status(401).json({
+          ok: false,
+          error: {
+            code: 'SESSION_REVOKED',
+            message: 'Demo session has been signed out. Please verify a new demo OTP.',
+          },
+        });
+        return;
+      }
+
+      req.authUser = {
+        uid: demoClaims.uid,
+        email: demoClaims.email,
+        emailVerified: true,
+        authTime: demoClaims.iat,
+        provider: 'demo_otp',
+        providers: ['demo_otp'],
+        isOAuthUser: false,
+        isDemo: true,
+        ...(demoClaims.displayName ? { displayName: demoClaims.displayName } : {}),
+      };
+      next();
+      return;
+    }
+
     const supabaseUser = await verifySupabaseBearerToken(token);
     if (!supabaseUser) {
       res.status(401).json({
@@ -292,29 +339,6 @@ export async function requireAuth(
         },
       });
       return;
-    }
-
-    const routePath = (req.originalUrl || req.path || '').split('?')[0].replace(/\/+$/, '');
-    if (supabaseUser.isOAuthUser && !BETA_ONBOARDING_ALLOWED_PATHS.has(routePath)) {
-      if (!isUserBetaAuthorizedCached(supabaseUser.uid)) {
-        const betaCheck = await checkUserBetaAuthorization({
-          userId: supabaseUser.uid,
-          authHeader: header,
-          userMetaInviteCode: supabaseUser.inviteCode,
-          isOAuthUser: true,
-        });
-        if (!betaCheck.authorized) {
-          res.status(403).json({
-            ok: false,
-            error: {
-              code: 'BETA_INVITE_REQUIRED',
-              message: 'A valid closed-beta invite code is required to activate this Google account.',
-            },
-          });
-          return;
-        }
-        markUserBetaAuthorized(supabaseUser.uid);
-      }
     }
 
     req.authUser = supabaseUser;

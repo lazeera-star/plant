@@ -1,0 +1,168 @@
+{
+  "generatedAt": "2026-12-14T13:43:49.272Z",
+  "existingBeforeImport": 237,
+  "sourceCollections": [
+    {
+      "source": "Botanical Survey of India (BSI) Medicinal Plant Database",
+      "url": "https://bsi.gov.in/page/en/medicinal-plant-database",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "Public Government of India botanical portal (attribution required)",
+      "recordsCollected": 1909,
+      "notes": "Parsed full HTML species table; botanical/vernacular metadata cross-referenced; rows lacking horticultural care skipped."
+    },
+    {
+      "source": "IMPPAT Batch Download (Plant_Information_IMPPAT.tsv)",
+      "url": "https://cb.imsc.res.in/imppat/download",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "CC BY-NC-ND 4.0 (NonCommercial-NoDerivatives)",
+      "recordsCollected": 4135,
+      "notes": "Used strictly for factual taxonomic/synonym cross-verification; bulk NC-ND entries excluded from verbatim redistribution."
+    },
+    {
+      "source": "TNAU Agritech Horticulture Portal (ICAR-partner Public Extension)",
+      "url": "https://agritech.tnau.ac.in/horticulture/horti_index.html",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "Public university extension portal (TNAU, Tamil Nadu)",
+      "recordsCollected": 134,
+      "notes": "Discovered 137 crop URLs; fetched 134 horticultural crop guides (fruits, vegetables, spices, medicinal, flowers, plantation)."
+    },
+    {
+      "source": "GBIF Backbone Taxonomy API",
+      "url": "https://api.gbif.org/v1/species/match",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "CC0 / CC BY 4.0",
+      "recordsCollected": 193,
+      "notes": "Verified accepted scientific names, families, usageKeys, and taxonomic synonyms (occurrences never used as care data)."
+    },
+    {
+      "source": "Wikipedia / Wikimedia Commons Open API",
+      "url": "https://en.wikipedia.org/w/api.php",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "CC BY-SA / Public Domain per file",
+      "recordsCollected": 193,
+      "notes": "Verified open-licensed photograph presence prior to rate-limited Wikimedia attribution backfill."
+    },
+    {
+      "source": "FRLHT / TDU & ENVIS Indian Medicinal Plants Portal",
+      "url": "https://envis.frlht.org/",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "Public educational portal",
+      "recordsCollected": 0,
+      "notes": "Web portal accessible (HTTP 200), but exposes interactive form search without a bulk machine-readable CSV/JSON species dump."
+    },
+    {
+      "source": "e-Charak (Ministry of AYUSH)",
+      "url": "https://echarak.ayush.gov.in/knowledge_resources?val=Map_Stackholder",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "Government of India portal",
+      "recordsCollected": 0,
+      "notes": "Knowledge resources portal returns HTML & PDF manuals without a public structured species table."
+    },
+    {
+      "source": "CCRAS Database on Medicinal Plants",
+      "url": "https://ccras.nic.in/documents/database-on-medicinal-plants/",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "Government of India portal",
+      "recordsCollected": 0,
+      "notes": "Publishes a static 191 KB overview PDF referencing 16 selected plants on nmpb-mpdb.nic.in (external host unreachable)."
+    },
+    {
+      "source": "World Checklist of Food Plants (WCFP)",
+      "url": "https://wcfp.hpc4ai.unito.it/",
+      "accessible": true,
+      "httpStatus": 200,
+      "license": "CC BY 4.0",
+      "recordsCollected": 0,
+      "notes": "Portal online (26,622 food taxa in 176 MB Figshare archive); direct /api/v1/regions/geojson endpoint provides regional counts only, not care profiles."
+    },
+    {
+      "source": "Indian Virtual Herbarium (IVH BSI)",
+      "url": "https://ivh.bsi.gov.in",
+      "accessible": false,
+      "httpStatus": 0,
+      "license": "Unknown (unreachable)",
+      "recordsCollected": 0,
+      "notes": "Timed out / failed (This operation was aborted)."
+    },
+    {
+      "source": "ICAR-NBPGR Portal",
+      "url": "https://www.nbpgr.ernet.in/",
+      "accessible": false,
+      "httpStatus": 0,
+      "license": "Unknown (unreachable)",
+      "recordsCollected": 0,
+      "notes": "Timed out / failed (This operation was aborted)."
+    },
+    {
+      "source": "ICAR-IIHR Crop Division Pages",
+      "url": "https://www.iihr.res.in/",
+      "accessible": false,
+      "httpStatus": 403,
+      "license": "Public institute portal",
+      "recordsCollected": 0,
+      "notes": "Homepage returned 200, but crop division subpages returned HTTP 403 Forbidden (nginx)."
+    },
+    {
+      "source": "ICAR-DMAPR Portal",
+      "url": "https://dmapr.icar.gov.in/",
+      "accessible": false,
+      "httpStatus": 0,
+      "license": "Unknown (unreachable)",
+      "recordsCollected": 0,
+      "notes": "Connection failed (fetch failed)."
+    }
+  ],
+  "rawCandidatePoolCount": 193,
+  "rawExtractedExternalRowsProcessed": 6044,
+  "newUniqueImported": 193,
+  "duplicatesSkipped": 1694,
+  "duplicateSamples": [],
+  "rejectedTotal": 4350,
+  "rejectionBreakdown": {
+    "taxonomicValidationFailed": 0,
+    "insufficientCareData": 1722,
+    "missingOpenImage": 0,
+    "ncNdBulkExcluded": 2628,
+    "invalidOrMalformed": 0
+  },
+  "finalTotalPlants": 430,
+  "categoryCountsByPrimaryCategory": {
+    "Aroid & Tropical": 46,
+    "Flowering & Garden": 99,
+    "Foliage & Tree": 54,
+    "Succulent & Cactus": 51,
+    "Fern & Palm": 27,
+    "Herb & Edible": 153
+  },
+  "categoryCountsByPlantType": {
+    "indoor_foliage": 123,
+    "flowers": 98,
+    "fruits": 43,
+    "succulents_cacti": 50,
+    "herbs": 77,
+    "vegetables": 39
+  },
+  "indianGroupAddedCounts": {
+    "indian_vegetables": 30,
+    "indian_fruits": 25,
+    "herbs_spices": 21,
+    "agricultural_horticultural": 21,
+    "medicinal_aromatic": 28,
+    "flowering_ornamental": 4,
+    "balcony_terrace": 18,
+    "climbers_creepers": 11,
+    "trees_shrubs": 11,
+    "native_regional": 17,
+    "succulents_cacti": 4,
+    "indoor_houseplants": 3
+  },
+  "dbSyncNote": "No live SUPABASE_URL/DATABASE_URL in environment; generated idempotent SQL migration (docs/PLANT_CATALOG_EXPANSION.sql) and runtime seed module (src/data/indianPlantsCatalogData.ts)."
+}

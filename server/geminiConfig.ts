@@ -1,0 +1,485 @@
+import { GoogleGenAI } from '@google/genai';
+import {
+  classifyGeminiError,
+  FRIENDLY_BUSY_MESSAGE,
+  GeminiServiceError,
+  is503OverloadError,
+} from './geminiErrors.ts';
+
+/**
+ * Single ordered Free-Tier Gemini model fallback chain (no extra env vars):
+ *  1. Primary Flash-class model (multimodal + Google Search grounding): 'gemini-4-hydrogen'
+ *  2. Secondary Flash-Lite fallback (multimodal + text): 'gemini-3.5-flash-lite'
+ */
+export const GEMINI_MODELS = {
+  primary: 'gemini-4-hydrogen',
+  flashLite: 'gemini-3.5-flash-lite',
+  multimodalChain: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as readonly string[],
+  textOnlyChain: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as readonly string[],
+  embeddingChain: ['gemini-embedding-2', 'gemini-embedding-001'] as readonly string[],
+  embeddingDimensions: 768,
+} as const;
+
+/** Primary model alias preserved for tests and telemetry */
+export const GEMINI_MODEL = GEMINI_MODELS.primary;
+export const GEMINI_EMBEDDING_DIMENSIONS = GEMINI_MODELS.embeddingDimensions;
+
+export const GEMINI_TIMEOUT_MS = 25_000;
+export const GEMINI_DEFAULT_DEADLINE_MS = 22_000;
+export const GEMINI_MAX_RETRIES = 3;
+export const GEMINI_CIRCUIT_BREAKER_THRESHOLD = 3;
+export const GEMINI_CIRCUIT_BREAKER_PAUSE_MS = 30_000;
+
+export function hasConfiguredGeminiKey(): string | null {
+  const k = process.env.GEMINI_API_KEY?.trim();
+  if (!k || k === 'MY_GEMINI_API_KEY' || k.length < 10) {
+    return null;
+  }
+  return k;
+}
+
+export function getGeminiClient(): GoogleGenAI {
+  const apiKey = hasConfiguredGeminiKey();
+  if (!apiKey) {
+    throw new GeminiServiceError(
+      503,
+      'GEMINI_KEY_MISSING_OR_INVALID',
+      'AI service credentials need attention in server settings.',
+      { retryable: false, rawDetail: 'GEMINI_API_KEY missing or placeholder' },
+    );
+  }
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+export function logGeminiCall(
+  step: string,
+  details?: Record<string, unknown>,
+  model: string = GEMINI_MODEL,
+): void {
+  const suffix = details ? ` ${JSON.stringify(details)}` : '';
+  console.info(`[Gemini] model=${model} step=${step}${suffix}`);
+}
+
+// ---------------------------------------------------------------------------
+// Shared Circuit Breaker State (pauses new calls for 30s after 3 consecutive 503s)
+// ---------------------------------------------------------------------------
+interface CircuitBreakerState {
+  consecutive503s: number;
+  openUntilMs: number;
+}
+
+const circuitState: CircuitBreakerState = {
+  consecutive503s: 0,
+  openUntilMs: 0,
+};
+const modelQuotaCooldownUntil = new Map<string, number>();
+let searchGroundingCooldownUntil = 0;
+
+let sleepImpl: (ms: number) => Promise<void> = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+let randomImpl: () => number = () => Math.random();
+let nowImpl: () => number = () => Date.now();
+
+/**
+ * Test-only hook to make backoff/circuit-breaker unit tests fast and deterministic.
+ */
+export function configureGeminiRuntimeForTests(overrides?: {
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+  now?: () => number;
+}): void {
+  sleepImpl = overrides?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  randomImpl = overrides?.random ?? (() => Math.random());
+  nowImpl = overrides?.now ?? (() => Date.now());
+}
+
+export function resetGeminiCircuitBreaker(): void {
+  circuitState.consecutive503s = 0;
+  circuitState.openUntilMs = 0;
+  modelQuotaCooldownUntil.clear();
+  searchGroundingCooldownUntil = 0;
+}
+
+export function isSearchGroundingInCooldown(): boolean {
+  return searchGroundingCooldownUntil > nowImpl();
+}
+
+export function markSearchGroundingRateLimited(cooldownMs = 30 * 60_000): void {
+  searchGroundingCooldownUntil = Math.max(searchGroundingCooldownUntil, nowImpl() + Math.max(1_000, cooldownMs));
+}
+
+export function getGeminiCircuitBreakerState(): {
+  consecutive503s: number;
+  isOpen: boolean;
+  remainingMs: number;
+} {
+  const remainingMs = Math.max(0, circuitState.openUntilMs - nowImpl());
+  return {
+    consecutive503s: circuitState.consecutive503s,
+    isOpen: remainingMs > 0,
+    remainingMs,
+  };
+}
+
+function computeBackoffDelayMs(attemptIndex: number, retryAfterMs?: number): number {
+  if (retryAfterMs && retryAfterMs > 0) {
+    return Math.min(10_000, retryAfterMs);
+  }
+  // Exponential backoff with jitter: ~1s, ~2s, ~4s
+  const baseMs = 1000 * Math.pow(2, attemptIndex);
+  const jitterFactor = 0.8 + randomImpl() * 0.4; // 0.8x to 1.2x
+  return Math.round(baseMs * jitterFactor);
+}
+
+export interface CallGeminiParams {
+  step: string;
+  contents: unknown;
+  config?: Record<string, unknown>;
+  /**
+   * 'multimodal' uses [primary, flashLite]; 'text' uses [primary, flashLite, textFallback].
+   */
+  mode?: 'multimodal' | 'text';
+  /** Maximum retries after the initial attempt (default 3). */
+  maxRetries?: number;
+  /** Overall deadline budget for all retries in milliseconds (default 22000ms). */
+  deadlineMs?: number;
+  logMeta?: Record<string, unknown>;
+}
+
+export interface CallGeminiResult {
+  response: unknown;
+  model: string;
+  attempts: number;
+  usedFallbackModel: boolean;
+}
+
+/**
+ * ONE shared Gemini execution wrapper used by ALL server routes.
+ * - Enforces 30s circuit breaker after 3 consecutive 503s.
+ * - Retries ONLY on 503, 429, and transient network errors (never 400/401/403/404/safety).
+ * - Uses exponential backoff + jitter (~1s, 2s, 4s), honoring Retry-After and route deadline.
+ * - Switches from primary to the next fallback model after two 503s on the primary.
+ * - Logs raw upstream errors server-side only and logs which model answered.
+ */
+export async function callGemini(params: CallGeminiParams): Promise<CallGeminiResult> {
+  const now = nowImpl();
+  const remainingPauseMs = circuitState.openUntilMs - now;
+  if (remainingPauseMs > 0) {
+    const retryAfterSec = Math.max(1, Math.ceil(remainingPauseMs / 1000));
+    console.warn(
+      `[Gemini] circuit_open step=${params.step} remainingMs=${remainingPauseMs} consecutive503s=${circuitState.consecutive503s}`,
+    );
+    throw new GeminiServiceError(503, 'SERVICE_BUSY', FRIENDLY_BUSY_MESSAGE, {
+      retryable: true,
+      retryAfterMs: remainingPauseMs,
+      rawDetail: `Circuit breaker open for ${retryAfterSec}s after ${circuitState.consecutive503s} consecutive 503s`,
+    });
+  }
+
+  // If circuit window just expired, allow a fresh probe
+  if (circuitState.openUntilMs > 0 && remainingPauseMs <= 0) {
+    circuitState.openUntilMs = 0;
+    circuitState.consecutive503s = 0;
+  }
+
+  const ai = getGeminiClient();
+  const baseChain =
+    params.mode === 'text' ? GEMINI_MODELS.textOnlyChain : GEMINI_MODELS.multimodalChain;
+  // Deprioritize any model currently on a 429 quota cooldown so we don't hammer an exhausted model
+  const activeNow = nowImpl();
+  const healthyModels = baseChain.filter((m) => (modelQuotaCooldownUntil.get(m) ?? 0) <= activeNow);
+  const cooledModels = baseChain.filter((m) => (modelQuotaCooldownUntil.get(m) ?? 0) > activeNow);
+  const modelChain = [...healthyModels, ...cooledModels];
+
+  const maxRetries = Math.max(0, Math.min(GEMINI_MAX_RETRIES, params.maxRetries ?? GEMINI_MAX_RETRIES));
+  const deadlineAt = nowImpl() + Math.max(1_000, params.deadlineMs ?? GEMINI_DEFAULT_DEADLINE_MS);
+
+  let modelIdx = 0;
+  let primary503Count = 0;
+  let lastError: GeminiServiceError | null = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const activeModel = modelChain[Math.min(modelIdx, modelChain.length - 1)];
+    logGeminiCall(
+      params.step,
+      {
+        ...(params.logMeta || {}),
+        attempt: attempt + 1,
+        maxAttempts: maxRetries + 1,
+      },
+      activeModel,
+    );
+
+    try {
+      const response = await ai.models.generateContent({
+        model: activeModel,
+        contents: params.contents as never,
+        ...(params.config ? { config: params.config as never } : {}),
+      });
+
+      // Success -> close/reset circuit breaker and log which model answered
+      circuitState.consecutive503s = 0;
+      circuitState.openUntilMs = 0;
+      console.info(
+        `[Gemini] answered model=${activeModel} step=${params.step} attempts=${attempt + 1} fallback=${modelIdx > 0}`,
+      );
+
+      return {
+        response,
+        model: activeModel,
+        attempts: attempt + 1,
+        usedFallbackModel: modelIdx > 0,
+      };
+    } catch (rawErr) {
+      const classified = classifyGeminiError(rawErr);
+      lastError = classified;
+
+      const hasToolsConfigured = Boolean(
+        params.config && Array.isArray((params.config as { tools?: unknown[] }).tools),
+      );
+      const isHardQuotaExhausted = /(exceeded your current quota|limit:\s*0|quota.*exhausted)/i.test(
+        classified.rawDetail || '',
+      );
+
+      // When Google Search grounding quota is exhausted, immediately enter cooldown and hand off
+      // to the caller's ungrounded fallback without logging a noisy stderr error or retrying search on flash-lite.
+      if (classified.code === 'RATE_LIMITED' && hasToolsConfigured && isHardQuotaExhausted) {
+        markSearchGroundingRateLimited(30 * 60_000);
+        console.info(
+          `[Gemini] search_grounding_skipped model=${activeModel} step=${params.step} attempt=${attempt + 1} reason=429_quota_cooldown_30m`,
+        );
+        throw classified;
+      }
+
+      const is503 = is503OverloadError(rawErr) || classified.code === 'SERVICE_BUSY';
+      if (is503) {
+        circuitState.consecutive503s += 1;
+        if (modelIdx === 0) {
+          primary503Count += 1;
+          // After two 503s on the primary model, switch to the next fallback model
+          if (primary503Count >= 2 && modelIdx < modelChain.length - 1) {
+            modelIdx += 1;
+            console.info(
+              `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=2x_503_on_primary`,
+            );
+          }
+        } else if (modelIdx < modelChain.length - 1) {
+          // If fallback model also returns 503 and a text-only tertiary model exists, step forward
+          modelIdx += 1;
+          console.info(
+            `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=503_on_fallback`,
+          );
+        }
+
+        if (circuitState.consecutive503s >= GEMINI_CIRCUIT_BREAKER_THRESHOLD) {
+          circuitState.openUntilMs = nowImpl() + GEMINI_CIRCUIT_BREAKER_PAUSE_MS;
+          console.warn(
+            `[Gemini] circuit_tripped consecutive503s=${circuitState.consecutive503s} pauseMs=${GEMINI_CIRCUIT_BREAKER_PAUSE_MS}`,
+          );
+          throw new GeminiServiceError(503, 'SERVICE_BUSY', FRIENDLY_BUSY_MESSAGE, {
+            retryable: true,
+            retryAfterMs: GEMINI_CIRCUIT_BREAKER_PAUSE_MS,
+            rawDetail: classified.rawDetail,
+          });
+        }
+      }
+
+      const isModel404 =
+        classified.statusCode === 404 ||
+        (classified.code === 'MODEL_OR_REQUEST_INVALID' &&
+          /(404|not[_ ]found|no longer available|not supported)/i.test(classified.rawDetail || ''));
+
+      if (isModel404 && modelIdx < modelChain.length - 1) {
+        modelIdx += 1;
+        console.info(
+          `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=model_404_not_found`,
+        );
+        continue;
+      }
+
+      if (classified.code === 'RATE_LIMITED') {
+        if (isHardQuotaExhausted && !hasToolsConfigured) {
+          modelQuotaCooldownUntil.set(activeModel, nowImpl() + 60_000);
+        }
+        if (modelIdx < modelChain.length - 1) {
+          modelIdx += 1;
+          console.info(
+            `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=429_rate_limited`,
+          );
+          if (isHardQuotaExhausted) {
+            continue;
+          }
+        } else if (isHardQuotaExhausted) {
+          // All models in the chain reported hard quota exhaustion; fail fast instead of sleeping.
+          console.warn(
+            `[Gemini] quota_exhausted model=${activeModel} step=${params.step} status=${classified.statusCode}`,
+          );
+          throw classified;
+        }
+      }
+
+      // Never retry non-retryable errors (400, 401, 403, terminal 404, safety blocks)
+      if (!classified.retryable || attempt >= maxRetries) {
+        console.warn(
+          `[Gemini] failed model=${activeModel} step=${params.step} attempt=${attempt + 1} code=${classified.code} status=${classified.statusCode}`,
+        );
+        throw classified;
+      }
+
+      const remainingMs = deadlineAt - nowImpl();
+      if (remainingMs <= 250) {
+        console.warn(
+          `[Gemini] deadline_reached step=${params.step} remainingMs=${remainingMs} stopping retries`,
+        );
+        throw classified;
+      }
+
+      console.info(
+        `[Gemini] retry_scheduled model=${activeModel} step=${params.step} attempt=${attempt + 1} code=${classified.code}`,
+      );
+
+      const delayMs = Math.min(
+        computeBackoffDelayMs(attempt, classified.retryAfterMs),
+        Math.max(0, remainingMs - 200),
+      );
+      if (delayMs > 0) {
+        await sleepImpl(delayMs);
+      }
+    }
+  }
+
+  throw lastError ?? new GeminiServiceError(503, 'SERVICE_BUSY', FRIENDLY_BUSY_MESSAGE, { retryable: true });
+}
+
+export interface EmbedTextParams {
+  text: string;
+  taskType?: 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
+  title?: string;
+  deadlineMs?: number;
+}
+
+export interface EmbedTextResult {
+  values: number[];
+  model: string;
+  dimensions: number;
+}
+
+function normalizeEmbeddingVector(raw: number[], targetDim: number): number[] {
+  const sliced = raw.slice(0, targetDim);
+  while (sliced.length < targetDim) {
+    sliced.push(0);
+  }
+  let sumSq = 0;
+  for (let i = 0; i < sliced.length; i++) {
+    const v = Number.isFinite(sliced[i]) ? sliced[i] : 0;
+    sliced[i] = v;
+    sumSq += v * v;
+  }
+  const norm = Math.sqrt(sumSq);
+  if (norm > 0) {
+    for (let i = 0; i < sliced.length; i++) {
+      sliced[i] = sliced[i] / norm;
+    }
+  }
+  return sliced;
+}
+
+/**
+ * Shared 768-dim Gemini embeddings wrapper routed through GEMINI_API_KEY.
+ * Tries GEMINI_MODELS.embeddingChain ('gemini-embedding-2' -> 'gemini-embedding-001')
+ * with outputDimensionality: 768 and respects the shared circuit breaker.
+ */
+export async function embedTextWithGemini(params: EmbedTextParams): Promise<EmbedTextResult> {
+  const cleanText = params.text.trim().slice(0, 4000);
+  if (!cleanText) {
+    throw new GeminiServiceError(400, 'MODEL_OR_REQUEST_INVALID', 'Text is required to generate an embedding.', {
+      retryable: false,
+    });
+  }
+
+  const remainingPauseMs = circuitState.openUntilMs - nowImpl();
+  if (remainingPauseMs > 0) {
+    throw new GeminiServiceError(503, 'SERVICE_BUSY', FRIENDLY_BUSY_MESSAGE, {
+      retryable: true,
+      retryAfterMs: remainingPauseMs,
+      rawDetail: 'Circuit breaker open during embedding request',
+    });
+  }
+
+  const ai = getGeminiClient();
+  const targetDim = GEMINI_EMBEDDING_DIMENSIONS;
+  const deadlineAt = nowImpl() + Math.max(2_000, params.deadlineMs ?? 12_000);
+  let lastErr: GeminiServiceError | null = null;
+
+  for (const modelName of GEMINI_MODELS.embeddingChain) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const embedConfig: Record<string, unknown> = {
+          outputDimensionality: targetDim,
+        };
+        if (params.taskType) {
+          embedConfig.taskType = params.taskType;
+        }
+        if (params.title && params.taskType === 'RETRIEVAL_DOCUMENT') {
+          embedConfig.title = params.title.slice(0, 120);
+        }
+
+        const resp = (await ai.models.embedContent({
+          model: modelName,
+          contents: cleanText,
+          config: embedConfig as never,
+        })) as {
+          embeddings?: Array<{ values?: number[] }>;
+          embedding?: { values?: number[] };
+        };
+
+        const rawValues = resp.embeddings?.[0]?.values || resp.embedding?.values;
+        if (!Array.isArray(rawValues) || rawValues.length === 0) {
+          throw new GeminiServiceError(502, 'EMPTY_RESPONSE', 'Embedding response returned no vector values.', {
+            retryable: false,
+          });
+        }
+
+        const normalized = normalizeEmbeddingVector(rawValues, targetDim);
+        return {
+          values: normalized,
+          model: modelName,
+          dimensions: normalized.length,
+        };
+      } catch (rawErr) {
+        const classified = classifyGeminiError(rawErr);
+        lastErr = classified;
+        const msg = (classified.rawDetail || classified.message || '').toLowerCase();
+        const isModelUnavailable =
+          classified.statusCode === 404 ||
+          msg.includes('not found') ||
+          msg.includes('not supported for embedcontent');
+        if (isModelUnavailable) {
+          // Immediately step to the next embedding model in the chain
+          break;
+        }
+        const isHardQuota =
+          classified.code === 'RATE_LIMITED' &&
+          /(exceeded your current quota|limit:\s*0|quota.*exhausted)/i.test(msg);
+        if (isHardQuota) {
+          // Step to fallback embedding model or fail fast without sleeping
+          break;
+        }
+        if (!classified.retryable || attempt >= 1 || nowImpl() + 800 >= deadlineAt) {
+          throw classified;
+        }
+        await sleepImpl(Math.min(1000, Math.max(200, deadlineAt - nowImpl() - 300)));
+      }
+    }
+  }
+
+  throw lastErr ?? new GeminiServiceError(503, 'SERVICE_BUSY', FRIENDLY_BUSY_MESSAGE, { retryable: true });
+}
+

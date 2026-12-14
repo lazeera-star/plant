@@ -1,0 +1,6 @@
+{
+  "name": "PLANTIFY",
+  "description": "Smart plant care, Gemini AI plant identification, live botanical research, multilingual assistant, routine-aware daily planner, and vacation SMS handoff.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

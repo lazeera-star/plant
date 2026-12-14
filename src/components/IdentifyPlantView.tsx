@@ -1,0 +1,2619 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CalendarCheck2,
+  Camera,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Eye,
+  Flag,
+  Globe,
+  Loader2,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Stethoscope,
+  Sun,
+  SwitchCamera,
+  Upload,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { useTranslation } from 'react-i18next';
+import { PLANTS_CATALOG_SEED } from '../data/plantsCatalogSeed';
+import {
+  apiFetchJson,
+  FRIENDLY_AI_BUSY_TEXT,
+  sanitizeClientErrorMessage,
+} from '../lib/apiClient';
+import { HOME_LOCATION_PRESETS, evaluateLocationLightFit, inferLightNeedFromText } from '../lib/homeLocations';
+import {
+  computeNextDueDateOnDone,
+  getLocalTodayYYYYMMDD,
+  getSupabaseAuthHeaders,
+} from '../lib/supabase';
+import { captureVideoFrame, compressImageFile, type CompressedImage } from '../lib/imageUtils';
+import { ExplainSimplyButton } from './ExplainSimplyButton';
+import { AiCareGuideCard } from './AiCareGuideCard';
+import { PlantImage } from './PlantImage';
+import { isUserOwnedPhotoRef } from '../lib/plantPhotoStorage';
+import { ScientificDetailsToggle } from './ScientificDetailsToggle';
+import { getDisplayCommonName } from '../lib/botanicalPlainLanguage';
+import { formatTime12h } from '../lib/timeFormat';
+import { fetchAiPlantCareGuideApi } from '../services/plantApiService';
+import type {
+  CareTask,
+  Plant,
+  PlantCareGuide,
+  PlantCatalogItem,
+  PlantDiagnosisResult,
+  PlantIdentificationCandidate,
+  PlantIdentificationResult,
+  PlantScanRecord,
+  ResearchSource,
+  SupportedLanguage,
+  UserSchedule,
+} from '../types';
+
+type CameraMode = 'identify' | 'diagnose';
+type LightProximity = 'right_by_window' | 'near_window' | 'across_room' | 'outdoors';
+
+interface IdentifyPlantViewProps {
+  language: SupportedLanguage;
+  plants: Plant[];
+  schedule: UserSchedule | null;
+  plantScans: PlantScanRecord[];
+  onAddIdentifiedPlant: (params: {
+    plantName?: string;
+    recommendedTask?: string;
+    nextDueDate?: string;
+    commonName: string;
+    localizedCommonName?: string;
+    scientificName: string;
+    family?: string;
+    photoDataUrl?: string;
+    photoBase64?: string;
+    photoMimeType?: string;
+    confirmedLocation: string;
+    indoorOutdoor: 'indoor' | 'outdoor' | 'both';
+    growthStage: 'seedling' | 'young' | 'mature' | 'flowering' | 'dormant';
+    wateringIntervalDays: number;
+    wateringAmount?: string;
+    soilMoisturePreference?: string;
+    sunlight: string;
+    fertilizingIntervalDays: number;
+    fertilizerType?: string;
+    pruningIntervalDays: number;
+    pestInspectionDays: number;
+    humidity?: string;
+    temperatureRange?: string;
+    soilType?: string;
+    toxicityWarnings?: string[];
+    researchSources?: ResearchSource[];
+    careGuide?: PlantCareGuide;
+    identificationScan: PlantIdentificationResult;
+  }) => Promise<{
+    plantId: string;
+    scanId: string;
+    signedUrl?: string;
+    scheduledTasks: Array<Omit<CareTask, 'id' | 'createdAt' | 'updatedAt'>>;
+  }>;
+  onSaveScanRecord: (params: {
+    mode: 'identify' | 'diagnose';
+    plantId?: string;
+    identified: boolean;
+    commonName: string;
+    scientificName: string;
+    likelyIssue?: string;
+    category?: string;
+    severity?: 'low' | 'moderate' | 'high';
+    confidence: number;
+    backgroundEnvironment?: string;
+    suggestedLocation?: string;
+    treatmentApplied?: boolean;
+    explanation: string;
+    photo?: { mimeType: string; base64: string };
+  }) => Promise<{ scanId: string; storageKey?: string; signedUrl?: string }>;
+  onApplyTreatmentPlan: (params: {
+    scanId?: string;
+    diagnosis: PlantDiagnosisResult;
+    targetPlantId?: string;
+    photoDataUrl?: string;
+  }) => Promise<{ addedTasksCount: number; updatedIntervalDays?: number; targetPlantName: string }>;
+  onReportWrongScan: (scanId: string, reason: string, correctName?: string) => Promise<void>;
+  onSearchCatalog: (query: string) => Promise<{ item: PlantCatalogItem; cached: boolean; provider?: string }>;
+  onAutoFillCareGuide?: (params: {
+    commonName: string;
+    scientificName?: string;
+    category?: string;
+    environmentNote?: string;
+    language?: SupportedLanguage;
+    forceRefresh?: boolean;
+  }) => Promise<PlantCareGuide>;
+  onDoneNavigate: (plantId?: string) => void;
+  onOpenPlanner: () => void;
+}
+
+const LOCALE_INTL: Record<SupportedLanguage, string> = {
+  en: 'en-US',
+  hi: 'hi-IN',
+};
+
+function formatWeekdayName(dateStr: string, lang: SupportedLanguage): string {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return dateStr;
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2], 12, 0, 0));
+  try {
+    return new Intl.DateTimeFormat(LOCALE_INTL[lang] || 'en-US', {
+      weekday: 'long',
+      timeZone: 'UTC',
+    }).format(dt);
+  } catch {
+    return dateStr;
+  }
+}
+
+function buildLocalizedConfirmationSummary(params: {
+  language: SupportedLanguage;
+  commonName: string;
+  scientificName: string;
+  sunlight: string;
+  confirmedLocation: string;
+  scheduledDate: string;
+  recommendedTime: string;
+  wateringIntervalDays: number;
+}): string {
+  const dayLabel = formatWeekdayName(params.scheduledDate, params.language);
+  const timeLabel = formatTime12h(params.recommendedTime, params.language);
+  const speciesLabel = getDisplayCommonName(
+    params.commonName,
+    params.scientificName,
+    params.language,
+  );
+
+  switch (params.language) {
+    case 'hi':
+      return `यह ${speciesLabel} है। इसे ${params.sunlight} वाले स्थान (${params.confirmedLocation}) के पास रखें। हमने आपके खाली समय के अनुसार हर ${dayLabel} ${timeLabel} बजे (हर ${params.wateringIntervalDays} दिन में) पानी देने का समय तय किया है।`;
+    default:
+      return `This is a ${speciesLabel}. Place it near a ${params.sunlight.toLowerCase()} spot (${params.confirmedLocation}). We scheduled watering on ${dayLabel} at ${timeLabel} (every ${params.wateringIntervalDays} days), which fits your free time.`;
+  }
+}
+
+function formatProximityLabel(proximity: LightProximity): string {
+  switch (proximity) {
+    case 'right_by_window':
+      return 'Right by sunny window';
+    case 'near_window':
+      return '1–2m near bright window';
+    case 'across_room':
+      return 'Across room / soft shade';
+    case 'outdoors':
+      return 'Outdoors / open sky';
+  }
+}
+
+export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
+  language,
+  plants,
+  plantScans,
+  onAddIdentifiedPlant,
+  onSaveScanRecord,
+  onApplyTreatmentPlan,
+  onReportWrongScan,
+  onSearchCatalog,
+  onAutoFillCareGuide,
+  onDoneNavigate,
+  onOpenPlanner,
+}) => {
+  const { t } = useTranslation();
+  const shouldReduceMotion = useReducedMotion();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [mode, setMode] = useState<CameraMode>('identify');
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+
+  const [capturedImages, setCapturedImages] = useState<CompressedImage[]>([]);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [progressMessage, setProgressMessage] = useState('');
+  const [retryingNotice, setRetryingNotice] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  // Independent non-blocking background research state (never blocks placement step)
+  const [bgResearchStatus, setBgResearchStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [bgResearchError, setBgResearchError] = useState<string | null>(null);
+  const [bgResearchQuery, setBgResearchQuery] = useState('');
+  const bgResearchRunIdRef = useRef(0);
+
+  // Plant List Picker fallback search state (shown when AI identify is busy/unavailable)
+  const [pickerSearch, setPickerSearch] = useState('');
+
+  // Identify state
+  const [identifyResult, setIdentifyResult] = useState<PlantIdentificationResult | null>(null);
+  const [activeScanId, setActiveScanId] = useState<string | null>(null);
+  const [editablePlantName, setEditablePlantName] = useState('');
+  const [locationChoice, setLocationChoice] = useState('Living Room Window');
+  const [customLocation, setCustomLocation] = useState('');
+  const [lightProximity, setLightProximity] = useState<LightProximity>('near_window');
+  const [wateringDays, setWateringDays] = useState(7);
+  const [sunlight, setSunlight] = useState('Medium indirect light');
+  const [fertilizingDays, setFertilizingDays] = useState(30);
+  const [indoorOutdoor, setIndoorOutdoor] = useState<'indoor' | 'outdoor' | 'both'>('indoor');
+  const [savingPlant, setSavingPlant] = useState(false);
+  const [pickingCandidate, setPickingCandidate] = useState<string | null>(null);
+
+  // Confirmed plant + schedule summary
+  const [confirmedSummary, setConfirmedSummary] = useState<{
+    plantId: string;
+    scanId: string;
+    summarySentence: string;
+    scheduledDate: string;
+    recommendedTime: string;
+    confirmedLocation: string;
+  } | null>(null);
+
+  // Diagnose state
+  const [targetPlantId, setTargetPlantId] = useState<string>(plants[0]?.id || '');
+  const [diagnosisResult, setDiagnosisResult] = useState<PlantDiagnosisResult | null>(null);
+  const [diagnosisScanId, setDiagnosisScanId] = useState<string | null>(null);
+  const [applyingTreatment, setApplyingTreatment] = useState(false);
+  const [treatmentAppliedSummary, setTreatmentAppliedSummary] = useState<{
+    addedTasksCount: number;
+    updatedIntervalDays?: number;
+    targetPlantName: string;
+  } | null>(null);
+
+  // Report Wrong Result state
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState('');
+  const [reportCorrectName, setReportCorrectName] = useState('');
+  const [reportSubmitted, setReportSubmitted] = useState(false);
+
+  // Optional secondary manual search / presets
+  const [showManualLookup, setShowManualLookup] = useState(false);
+  const [manualQuery, setManualQuery] = useState('');
+  const [researchingManual, setResearchingManual] = useState(false);
+
+  // Automatic AI Care Guide state (zero manual typing)
+  const [careGuide, setCareGuide] = useState<PlantCareGuide | null>(null);
+  const [careGuideBusy, setCareGuideBusy] = useState(false);
+  const [careGuideError, setCareGuideError] = useState<string | null>(null);
+  const careGuideRunRef = useRef(0);
+
+  useEffect(() => {
+    if (!targetPlantId && plants.length > 0) {
+      setTargetPlantId(plants[0].id);
+    }
+  }, [plants, targetPlantId]);
+
+  const stopCamera = () => {
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    setCameraActive(false);
+  };
+
+  useEffect(() => {
+    return () => stopCamera();
+  }, []);
+
+  useEffect(() => {
+    if (!cameraActive || !streamRef.current || !videoRef.current) return;
+    const video = videoRef.current;
+    if (video.srcObject !== streamRef.current) {
+      video.srcObject = streamRef.current;
+    }
+    const ensurePlay = () => {
+      void video.play().catch(() => undefined);
+    };
+    ensurePlay();
+    video.addEventListener('loadedmetadata', ensurePlay);
+    return () => {
+      video.removeEventListener('loadedmetadata', ensurePlay);
+    };
+  }, [cameraActive, facingMode]);
+
+  const clearResults = () => {
+    bgResearchRunIdRef.current += 1;
+    careGuideRunRef.current += 1;
+    setIdentifyResult(null);
+    setDiagnosisResult(null);
+    setActiveScanId(null);
+    setDiagnosisScanId(null);
+    setConfirmedSummary(null);
+    setTreatmentAppliedSummary(null);
+    setReportOpen(false);
+    setReportSubmitted(false);
+    setReportReason('');
+    setReportCorrectName('');
+    setEditablePlantName('');
+    setBgResearchStatus('idle');
+    setBgResearchError(null);
+    setBgResearchQuery('');
+    setCareGuide(null);
+    setCareGuideBusy(false);
+    setCareGuideError(null);
+    setRetryingNotice(false);
+    setApiError(null);
+  };
+
+  const handleOpenCamera = async (overrideFacing?: 'environment' | 'user') => {
+    setCameraError(null);
+    setApiError(null);
+    stopCamera();
+    const targetFacing = overrideFacing || facingMode;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(t('identify.cameraDenied'));
+        return;
+      }
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: targetFacing } },
+          audio: false,
+        });
+      } catch (constraintErr) {
+        if (
+          constraintErr instanceof Error &&
+          (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'NotFoundError')
+        ) {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        } else {
+          throw constraintErr;
+        }
+      }
+      streamRef.current = stream;
+      setCameraActive(true);
+    } catch (err) {
+      const reason = err instanceof Error && err.message ? ` (${err.message})` : '';
+      setCameraError(`${t('identify.cameraDenied')}${reason}`);
+    }
+  };
+
+  const handleToggleFacing = () => {
+    const next = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(next);
+    if (cameraActive) {
+      void handleOpenCamera(next);
+    }
+  };
+
+  const handleCapture = () => {
+    if (!videoRef.current) return;
+    try {
+      const frame = captureVideoFrame(videoRef.current, 1024, 0.75);
+      setCapturedImages((prev) => [...prev, frame].slice(-2));
+      clearResults();
+      stopCamera();
+    } catch (err) {
+      setCameraError(err instanceof Error ? err.message : 'Unable to capture camera frame.');
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).slice(0, 2);
+    if (files.length === 0) return;
+    setCameraError(null);
+    setApiError(null);
+    try {
+      const compressedList: CompressedImage[] = [];
+      for (const file of files) {
+        compressedList.push(await compressImageFile(file, 1024, 0.75));
+      }
+      setCapturedImages((prev) => [...prev, ...compressedList].slice(-2));
+      clearResults();
+      stopCamera();
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Failed to compress selected image.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const populateProposalFromResult = (res: PlantIdentificationResult) => {
+    setEditablePlantName(
+      res.commonName && res.commonName !== 'Unknown plant'
+        ? res.localizedCommonName || res.commonName
+        : res.plant_name || '',
+    );
+    setWateringDays(res.watering_frequency_days || res.careRequirements.wateringIntervalDays || 7);
+    setSunlight(res.careRequirements.sunlight || 'Medium indirect light');
+    setFertilizingDays(res.careRequirements.fertilizingIntervalDays || 30);
+    setIndoorOutdoor(res.indoorOutdoorSuitability || 'indoor');
+
+    const hintRoom = res.backgroundHints?.suggestedRoom || res.suggestedLocation || '';
+    const matchedPreset = HOME_LOCATION_PRESETS.find(
+      (p) =>
+        p.name.toLowerCase() === hintRoom.toLowerCase() ||
+        hintRoom.toLowerCase().includes(p.name.toLowerCase()),
+    );
+    setLocationChoice(matchedPreset?.name || 'Living Room Window');
+    if (res.backgroundHints?.windowProximity) {
+      setLightProximity(res.backgroundHints.windowProximity);
+    } else if (matchedPreset?.typicalLight === 'bright_direct') {
+      setLightProximity('outdoors');
+    } else if (matchedPreset?.typicalLight === 'low') {
+      setLightProximity('across_room');
+    } else {
+      setLightProximity('near_window');
+    }
+  };
+
+  const runBackgroundCareResearch = (queryTerm: string) => {
+    const clean = queryTerm.trim();
+    if (!clean || clean === 'Unknown plant') return;
+    const runId = ++bgResearchRunIdRef.current;
+    setBgResearchQuery(clean);
+    setBgResearchStatus('loading');
+    setBgResearchError(null);
+
+    void onSearchCatalog(clean)
+      .then((enriched) => {
+        if (bgResearchRunIdRef.current !== runId) return;
+        const item = enriched.item;
+        setIdentifyResult((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            searchEnriched:
+              item.dataSourceTier === 'grounded_research' || item.dataSourceTier === 'supabase_cache',
+            searchProvider: enriched.provider || item.searchProvider,
+            dataSourceTier: item.dataSourceTier || prev.dataSourceTier,
+            sourceBadge: item.sourceBadge || prev.sourceBadge,
+            researchSources: item.researchSources || prev.researchSources,
+            upstreamError: item.upstreamError || prev.upstreamError,
+            watering_frequency_days: item.waterFrequencyDays || prev.watering_frequency_days,
+            careRequirements: {
+              ...prev.careRequirements,
+              watering: item.wateringGuidance || prev.careRequirements.watering,
+              wateringIntervalDays: item.waterFrequencyDays || prev.careRequirements.wateringIntervalDays,
+              sunlight: item.lightDescription || prev.careRequirements.sunlight,
+              soil: item.soilType || prev.careRequirements.soil,
+              humidity: item.humidity || prev.careRequirements.humidity,
+              temperature: item.temperatureRange || prev.careRequirements.temperature,
+              fertilizer: item.fertilizerType || prev.careRequirements.fertilizer,
+              fertilizingIntervalDays:
+                item.fertilizingIntervalDays || prev.careRequirements.fertilizingIntervalDays,
+              pruningIntervalDays: item.pruningIntervalDays || prev.careRequirements.pruningIntervalDays,
+              pestInspectionDays: item.pestInspectionDays || prev.careRequirements.pestInspectionDays,
+            },
+            warnings:
+              !item.petSafe && item.toxicityToPets && !prev.warnings.includes(item.toxicityToPets)
+                ? [item.toxicityToPets, ...prev.warnings].slice(0, 6)
+                : prev.warnings,
+          };
+        });
+        if (item.waterFrequencyDays) setWateringDays(item.waterFrequencyDays);
+        if (item.lightDescription) setSunlight(item.lightDescription);
+        if (item.fertilizingIntervalDays) setFertilizingDays(item.fertilizingIntervalDays);
+        setBgResearchStatus('ready');
+      })
+      .catch((err) => {
+        if (bgResearchRunIdRef.current !== runId) return;
+        setBgResearchStatus('error');
+        setBgResearchError(
+          sanitizeClientErrorMessage(
+            err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
+            FRIENDLY_AI_BUSY_TEXT,
+          ),
+        );
+      });
+  };
+
+  const loadCareGuideForIdentity = async (
+    commonName: string,
+    scientificName?: string,
+    environmentNote?: string,
+    forceRefresh = false,
+  ) => {
+    const clean = commonName.trim();
+    if (!clean || clean === 'Unknown plant') return;
+    const runId = ++careGuideRunRef.current;
+    setCareGuideBusy(true);
+    setCareGuideError(null);
+    try {
+      const guide = onAutoFillCareGuide
+        ? await onAutoFillCareGuide({
+            commonName: clean,
+            scientificName,
+            environmentNote,
+            language,
+            forceRefresh,
+          })
+        : await fetchAiPlantCareGuideApi({
+            commonName: clean,
+            scientificName,
+            environmentNote,
+            language,
+            forceRefresh,
+          });
+      if (careGuideRunRef.current !== runId) return;
+      setCareGuide(guide);
+      if (guide.watering?.frequencyDays) {
+        setWateringDays(guide.watering.frequencyDays);
+      }
+      if (guide.sunlight?.summary) {
+        setSunlight(guide.sunlight.summary);
+      }
+      if (guide.fertilization?.frequencyDays) {
+        setFertilizingDays(guide.fertilization.frequencyDays);
+      }
+      if (guide.indoorOutdoor) {
+        setIndoorOutdoor(guide.indoorOutdoor);
+      }
+      setIdentifyResult((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          watering_frequency_days: guide.watering.frequencyDays || prev.watering_frequency_days,
+          careRequirements: {
+            ...prev.careRequirements,
+            watering: guide.watering.amount || prev.careRequirements.watering,
+            wateringIntervalDays:
+              guide.watering.frequencyDays || prev.careRequirements.wateringIntervalDays,
+            sunlight: guide.sunlight.summary || prev.careRequirements.sunlight,
+            soil: guide.soilMix || prev.careRequirements.soil,
+            humidity: guide.humidity || prev.careRequirements.humidity,
+            temperature: guide.temperatureRange || prev.careRequirements.temperature,
+            fertilizer: guide.fertilization.fertilizerType || prev.careRequirements.fertilizer,
+            fertilizingIntervalDays:
+              guide.fertilization.frequencyDays || prev.careRequirements.fertilizingIntervalDays,
+            pruningIntervalDays:
+              guide.pruning.intervalDays || prev.careRequirements.pruningIntervalDays,
+            pestInspectionDays:
+              guide.pestInspectionDays || prev.careRequirements.pestInspectionDays,
+          },
+          warnings:
+            guide.toxicityWarnings && guide.toxicityWarnings.length > 0
+              ? Array.from(new Set([...guide.toxicityWarnings, ...prev.warnings])).slice(0, 6)
+              : prev.warnings,
+        };
+      });
+    } catch (err) {
+      if (careGuideRunRef.current !== runId) return;
+      setCareGuideError(
+        sanitizeClientErrorMessage(
+          err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
+          FRIENDLY_AI_BUSY_TEXT,
+        ),
+      );
+    } finally {
+      if (careGuideRunRef.current === runId) {
+        setCareGuideBusy(false);
+      }
+    }
+  };
+
+  const handleSelectFromPlantPicker = (item: PlantCatalogItem) => {
+    const friendlyName = getDisplayCommonName(item.commonName, item.scientificName, language);
+    const synthesized: PlantIdentificationResult = {
+      isPlantDetected: true,
+      identified: true,
+      plant_name: friendlyName,
+      health_status: 'Selected from verified plant list',
+      recommended_task: 'Water thoroughly',
+      watering_frequency_days: item.waterFrequencyDays,
+      care_tips: item.careSummary,
+      commonName: friendlyName,
+      localizedCommonName: friendlyName,
+      scientificName: item.scientificName,
+      family: item.family || '',
+      likelySpecies: item.scientificName,
+      confidence: 1,
+      alternatives: [],
+      candidates: [],
+      characteristics: [item.careSummary],
+      indoorOutdoorSuitability: item.indoorOutdoor,
+      careRequirements: {
+        watering: item.wateringGuidance || `Water every ${item.waterFrequencyDays} days.`,
+        wateringIntervalDays: item.waterFrequencyDays,
+        sunlight: item.lightDescription,
+        soil: item.soilType || 'Well-draining potting mix',
+        soilMoisturePreference: item.wateringGuidance || 'Moderately moist',
+        humidity: item.humidity,
+        temperature: item.temperatureRange,
+        fertilizer: item.fertilizerType || 'Balanced liquid houseplant fertilizer',
+        fertilizingIntervalDays: item.fertilizingIntervalDays,
+        pruningIntervalDays: item.pruningIntervalDays,
+        pestInspectionDays: item.pestInspectionDays || 14,
+      },
+      suggestedLocation: item.indoorOutdoor === 'outdoor' ? 'Balcony' : 'Living Room Window',
+      locationReason: item.careSummary,
+      warnings: item.petSafe ? [] : [item.toxicityToPets],
+      explanation: item.careSummary,
+      searchEnriched: true,
+      searchProvider: 'plant-list-picker',
+      dataSourceTier: 'supabase_cache',
+      sourceBadge: language === 'hi' ? 'पौधों की सूची से चुना गया' : 'Selected from Plant List',
+      researchSources: item.researchSources || [],
+    };
+    setApiError(null);
+    setIdentifyResult(synthesized);
+    populateProposalFromResult(synthesized);
+    void loadCareGuideForIdentity(friendlyName, item.scientificName, item.indoorOutdoor);
+  };
+
+  const handleIdentify = async () => {
+    const uploadable = capturedImages.filter((img) => Boolean(img.base64)).slice(0, 2);
+    if (uploadable.length === 0) return;
+
+    setAnalyzing(true);
+    clearResults();
+    setProgressMessage(
+      language === 'hi'
+        ? 'फ़ोटो से पौधे और रोशनी की पहचान की जा रही है...'
+        : 'Identifying plant species & background light...',
+    );
+
+    try {
+      const headers = await getSupabaseAuthHeaders();
+      const res = await apiFetchJson<PlantIdentificationResult>('/api/ai/identify', {
+        method: 'POST',
+        headers,
+        timeoutMs: 25_000,
+        slowThresholdMs: 3_500,
+        onSlowNotice: () => {
+          setRetryingNotice(true);
+          setProgressMessage(
+            language === 'hi'
+              ? 'Google का AI अभी व्यस्त है। पुनः प्रयास किया जा रहा है...'
+              : "Google's AI is busy right now. Retrying...",
+          );
+        },
+        body: JSON.stringify({
+          images: uploadable.map((img) => ({ base64: img.base64, mimeType: img.mimeType })),
+          language,
+          skipCareEnrichment: true,
+        }),
+      });
+
+      // IDENTIFY FIRST: render identified plant & "Where in your home is it?" immediately
+      setIdentifyResult(res);
+      populateProposalFromResult(res);
+
+      // EXPLAIN / RESEARCH LATER: run care enrichment + AI care guide asynchronously in the background
+      if (res.isPlantDetected && res.identified) {
+        const guideTarget =
+          (res.commonName && res.commonName !== 'Unknown plant' ? res.commonName : '') ||
+          res.plant_name ||
+          '';
+        if (guideTarget) {
+          void loadCareGuideForIdentity(
+            guideTarget,
+            res.scientificName,
+            res.backgroundHints?.suggestedRoom || res.suggestedLocation,
+          );
+        }
+        if (res.dataSourceTier !== 'estimated_defaults') {
+          const queryTerm =
+            res.scientificName && res.scientificName !== 'Species undetermined'
+              ? res.scientificName
+              : res.commonName;
+          if (queryTerm && queryTerm !== 'Unknown plant') {
+            runBackgroundCareResearch(queryTerm);
+          }
+        }
+      }
+
+      // Save uncertain/non-plant scan non-blockingly so user can report wrong result cleanly
+      if (!res.identified) {
+        onSaveScanRecord({
+          mode: 'identify',
+          identified: false,
+          commonName: res.commonName || 'Unconfirmed plant',
+          scientificName: res.scientificName || 'Species undetermined',
+          confidence: res.confidence,
+          backgroundEnvironment: res.backgroundHints?.detectedEnvironment,
+          suggestedLocation: res.suggestedLocation,
+          explanation: res.explanation || 'Low-confidence visual scan.',
+          photo: uploadable[0] ? { mimeType: uploadable[0].mimeType, base64: uploadable[0].base64 } : undefined,
+        })
+          .then((savedScan) => setActiveScanId(savedScan.scanId))
+          .catch(() => undefined);
+      }
+    } catch (err) {
+      setApiError(
+        sanitizeClientErrorMessage(
+          err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
+          FRIENDLY_AI_BUSY_TEXT,
+        ),
+      );
+    } finally {
+      setRetryingNotice(false);
+      setProgressMessage('');
+      setAnalyzing(false);
+    }
+  };
+
+  const handlePickCandidate = async (candidate: PlantIdentificationCandidate) => {
+    if (!identifyResult) return;
+    setPickingCandidate(candidate.scientificName || candidate.commonName);
+    setApiError(null);
+    try {
+      let enrichedItem: PlantCatalogItem | null = null;
+      let researchSources: PlantIdentificationResult['researchSources'] = [];
+      let provider = '';
+      try {
+        const res = await onSearchCatalog(candidate.scientificName || candidate.commonName);
+        enrichedItem = res.item;
+        researchSources = res.item.researchSources || [];
+        provider = res.provider || res.item.searchProvider || '';
+      } catch {
+        // Non-blocking fallback: continue smoothly with selected candidate details
+      }
+
+      const promoted: PlantIdentificationResult = {
+        ...identifyResult,
+        isPlantDetected: true,
+        identified: true,
+        commonName: enrichedItem?.commonName || candidate.commonName,
+        localizedCommonName: candidate.localizedCommonName || enrichedItem?.commonName || candidate.commonName,
+        scientificName: enrichedItem?.scientificName || candidate.scientificName,
+        family: enrichedItem?.family || identifyResult.family,
+        likelySpecies: enrichedItem?.scientificName || candidate.scientificName,
+        confidence: Math.max(0.65, candidate.confidence),
+        indoorOutdoorSuitability: enrichedItem?.indoorOutdoor || identifyResult.indoorOutdoorSuitability,
+        careRequirements: enrichedItem
+          ? {
+              watering: enrichedItem.wateringGuidance || identifyResult.careRequirements.watering,
+              wateringIntervalDays: enrichedItem.waterFrequencyDays,
+              sunlight: enrichedItem.lightDescription,
+              soil: enrichedItem.soilType || identifyResult.careRequirements.soil,
+              soilMoisturePreference: enrichedItem.wateringGuidance || identifyResult.careRequirements.soilMoisturePreference,
+              humidity: enrichedItem.humidity,
+              temperature: enrichedItem.temperatureRange,
+              fertilizer: enrichedItem.fertilizerType || identifyResult.careRequirements.fertilizer,
+              fertilizingIntervalDays: enrichedItem.fertilizingIntervalDays,
+              pruningIntervalDays: enrichedItem.pruningIntervalDays,
+              pestInspectionDays: enrichedItem.pestInspectionDays || 14,
+            }
+          : identifyResult.careRequirements,
+        warnings:
+          enrichedItem && !enrichedItem.petSafe && enrichedItem.toxicityToPets
+            ? [enrichedItem.toxicityToPets]
+            : identifyResult.warnings,
+        explanation: enrichedItem?.careSummary || candidate.reason || identifyResult.explanation,
+        searchEnriched:
+          enrichedItem?.dataSourceTier === 'grounded_research' ||
+          enrichedItem?.dataSourceTier === 'supabase_cache',
+        searchProvider: provider || undefined,
+        dataSourceTier: enrichedItem?.dataSourceTier || identifyResult.dataSourceTier,
+        sourceBadge: enrichedItem?.sourceBadge || identifyResult.sourceBadge,
+        upstreamError: enrichedItem?.upstreamError,
+        researchSources,
+      };
+      setIdentifyResult(promoted);
+      populateProposalFromResult(promoted);
+      void loadCareGuideForIdentity(
+        promoted.commonName,
+        promoted.scientificName,
+        promoted.suggestedLocation,
+      );
+    } finally {
+      setPickingCandidate(null);
+    }
+  };
+
+  const handleEditAndAddAnyway = () => {
+    if (!identifyResult) return;
+    const customName =
+      editablePlantName.trim() ||
+      (identifyResult.commonName && identifyResult.commonName !== 'Unknown plant'
+        ? identifyResult.commonName
+        : language === 'hi'
+        ? 'मेरा पौधा'
+        : 'My Plant');
+    const promoted: PlantIdentificationResult = {
+      ...identifyResult,
+      isPlantDetected: true,
+      identified: true,
+      plant_name: customName,
+      commonName: customName,
+      localizedCommonName: customName,
+      watering_frequency_days: wateringDays || 7,
+      careRequirements: {
+        ...identifyResult.careRequirements,
+        wateringIntervalDays: wateringDays || 7,
+        sunlight: sunlight || 'Medium indirect light',
+      },
+      sourceBadge: identifyResult.sourceBadge || 'Estimated, please review',
+    };
+    setIdentifyResult(promoted);
+    populateProposalFromResult(promoted);
+    void loadCareGuideForIdentity(
+      customName,
+      promoted.scientificName,
+      promoted.suggestedLocation,
+    );
+  };
+
+  const handleConfirmAndSchedulePlant = async () => {
+    if (!identifyResult) return;
+    const baseRoom =
+      locationChoice === 'Custom'
+        ? customLocation.trim() || 'Home Spot'
+        : locationChoice;
+    const finalLocation = `${baseRoom} (${formatProximityLabel(lightProximity)})`.slice(0, 80);
+
+    const mappedSources: ResearchSource[] = (identifyResult.researchSources || []).map((src) => ({
+      title: src.title,
+      url: src.url,
+      publisher: src.publisher,
+      retrievedAt: new Date().toISOString(),
+      extractedSummary: identifyResult.explanation || identifyResult.careRequirements.watering,
+      confidence: 'high',
+      category: 'horticulture_publication',
+    }));
+
+    const wateringDaysSafe = Math.max(
+      1,
+      Number(wateringDays) || identifyResult.watering_frequency_days || 7,
+    );
+    const today = getLocalTodayYYYYMMDD();
+    const calculatedDueDate = computeNextDueDateOnDone(wateringDaysSafe, today);
+    const editedCommon =
+      editablePlantName.trim() ||
+      getDisplayCommonName(identifyResult.commonName, identifyResult.scientificName, language);
+    const resolvedPlantName =
+      editedCommon ||
+      getDisplayCommonName(
+        identifyResult.plant_name || identifyResult.commonName,
+        identifyResult.scientificName,
+        language,
+      );
+
+    setSavingPlant(true);
+    setApiError(null);
+    try {
+      const primaryPhoto = capturedImages[0];
+      const created = await onAddIdentifiedPlant({
+        plantName: resolvedPlantName,
+        recommendedTask: identifyResult.recommended_task || 'Water thoroughly',
+        nextDueDate: calculatedDueDate,
+        commonName: editedCommon,
+        localizedCommonName: editedCommon || identifyResult.localizedCommonName,
+        scientificName: identifyResult.scientificName,
+        family: identifyResult.family,
+        photoDataUrl: primaryPhoto?.dataUrl || '',
+        photoBase64: primaryPhoto?.base64 || '',
+        photoMimeType: primaryPhoto?.mimeType || 'image/jpeg',
+        confirmedLocation: finalLocation,
+        indoorOutdoor,
+        growthStage: 'mature',
+        wateringIntervalDays: wateringDaysSafe,
+        wateringAmount: identifyResult.careRequirements.watering,
+        soilMoisturePreference: identifyResult.careRequirements.soilMoisturePreference,
+        sunlight,
+        fertilizingIntervalDays: Math.max(7, Number(fertilizingDays) || 30),
+        fertilizerType: identifyResult.careRequirements.fertilizer,
+        pruningIntervalDays: identifyResult.careRequirements.pruningIntervalDays || 60,
+        pestInspectionDays: identifyResult.careRequirements.pestInspectionDays || 14,
+        humidity: identifyResult.careRequirements.humidity,
+        temperatureRange: identifyResult.careRequirements.temperature,
+        soilType: identifyResult.careRequirements.soil,
+        toxicityWarnings: identifyResult.warnings,
+        researchSources: mappedSources,
+        careGuide: careGuide || undefined,
+        identificationScan: identifyResult,
+      });
+
+      const firstWatering =
+        created.scheduledTasks.find((task) => task.taskType === 'watering') ||
+        created.scheduledTasks[0];
+      const scheduledDate = firstWatering?.scheduledDate || calculatedDueDate;
+      const recommendedTime = firstWatering?.recommendedTime || '07:30';
+
+      const summarySentence = buildLocalizedConfirmationSummary({
+        language,
+        commonName: editedCommon || identifyResult.localizedCommonName || identifyResult.commonName,
+        scientificName: identifyResult.scientificName,
+        sunlight,
+        confirmedLocation: baseRoom,
+        scheduledDate,
+        recommendedTime,
+        wateringIntervalDays: wateringDaysSafe,
+      });
+
+      setActiveScanId(created.scanId);
+      setConfirmedSummary({
+        plantId: created.plantId,
+        scanId: created.scanId,
+        summarySentence,
+        scheduledDate,
+        recommendedTime,
+        confirmedLocation: finalLocation,
+      });
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to save plant and schedule care.');
+    } finally {
+      setSavingPlant(false);
+    }
+  };
+
+  const handleDiagnose = async () => {
+    const uploadable = capturedImages.filter((img) => Boolean(img.base64)).slice(0, 2);
+    if (uploadable.length === 0) return;
+
+    setAnalyzing(true);
+    clearResults();
+    setProgressMessage(
+      language === 'hi'
+        ? 'पत्तियों और मिट्टी के लक्षणों की जांच की जा रही है...'
+        : 'Analyzing leaf, stem, and soil symptoms...',
+    );
+    try {
+      const selectedPlant = plants.find((p) => p.id === targetPlantId);
+      const headers = await getSupabaseAuthHeaders();
+      const diag = await apiFetchJson<PlantDiagnosisResult>('/api/ai/diagnose', {
+        method: 'POST',
+        headers,
+        timeoutMs: 25_000,
+        slowThresholdMs: 3_500,
+        onSlowNotice: () => {
+          setRetryingNotice(true);
+          setProgressMessage(
+            language === 'hi'
+              ? 'Google का AI अभी व्यस्त है। पुनः प्रयास किया जा रहा है...'
+              : "Google's AI is busy right now. Retrying...",
+          );
+        },
+        body: JSON.stringify({
+          images: uploadable.map((img) => ({ base64: img.base64, mimeType: img.mimeType })),
+          language,
+          plantContext: selectedPlant
+            ? {
+                commonName: selectedPlant.commonName,
+                scientificName: selectedPlant.scientificName,
+                location: selectedPlant.confirmedLocation,
+              }
+            : undefined,
+        }),
+      });
+      setDiagnosisResult(diag);
+
+      if (selectedPlant) {
+        void loadCareGuideForIdentity(
+          selectedPlant.localizedCommonName || selectedPlant.commonName,
+          selectedPlant.scientificName,
+          selectedPlant.confirmedLocation,
+        );
+      }
+
+      // Persist immediately in private plantScans storage with compressed photo
+      onSaveScanRecord({
+        mode: 'diagnose',
+        plantId: selectedPlant?.id,
+        identified: diag.isPlantDetected,
+        commonName: selectedPlant?.commonName || 'Leaf Health Scan',
+        scientificName: selectedPlant?.scientificName || 'Visual diagnosis',
+        likelyIssue: diag.likelyIssue,
+        category: diag.category,
+        severity: diag.severity,
+        confidence: diag.confidence,
+        treatmentApplied: false,
+        explanation: diag.summaryExplanation,
+        photo: uploadable[0] ? { mimeType: uploadable[0].mimeType, base64: uploadable[0].base64 } : undefined,
+      })
+        .then((saved) => {
+          setDiagnosisScanId(saved.scanId);
+          setActiveScanId(saved.scanId);
+        })
+        .catch(() => undefined);
+    } catch (err) {
+      setApiError(
+        sanitizeClientErrorMessage(
+          err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
+          FRIENDLY_AI_BUSY_TEXT,
+        ),
+      );
+    } finally {
+      setRetryingNotice(false);
+      setProgressMessage('');
+      setAnalyzing(false);
+    }
+  };
+
+  const handleApplyTreatment = async () => {
+    if (!diagnosisResult) return;
+    setApplyingTreatment(true);
+    setApiError(null);
+    try {
+      const res = await onApplyTreatmentPlan({
+        scanId: diagnosisScanId || undefined,
+        diagnosis: diagnosisResult,
+        targetPlantId: targetPlantId || undefined,
+        photoDataUrl: capturedImages[0]?.dataUrl,
+      });
+      setTreatmentAppliedSummary(res);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to apply treatment plan.');
+    } finally {
+      setApplyingTreatment(false);
+    }
+  };
+
+  const handleSubmitWrongReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    let scanIdToUpdate = activeScanId || diagnosisScanId;
+    if (!scanIdToUpdate && (identifyResult || diagnosisResult)) {
+      const saved = await onSaveScanRecord({
+        mode,
+        identified: Boolean(identifyResult?.identified),
+        commonName: identifyResult?.commonName || 'Reported scan',
+        scientificName: identifyResult?.scientificName || 'Species undetermined',
+        likelyIssue: diagnosisResult?.likelyIssue,
+        confidence: identifyResult?.confidence ?? diagnosisResult?.confidence ?? 0.5,
+        explanation: identifyResult?.explanation || diagnosisResult?.summaryExplanation || 'User flagged scan.',
+      });
+      scanIdToUpdate = saved.scanId;
+      setActiveScanId(saved.scanId);
+    }
+    if (scanIdToUpdate) {
+      await onReportWrongScan(
+        scanIdToUpdate,
+        reportReason || 'Inaccurate AI visual estimate',
+        reportCorrectName,
+      );
+      setReportSubmitted(true);
+      setReportOpen(false);
+    }
+  };
+
+  const handleManualCatalogLookup = async () => {
+    if (!manualQuery.trim()) return;
+    setResearchingManual(true);
+    clearResults();
+    try {
+      const found = await onSearchCatalog(manualQuery.trim());
+      const item = found.item;
+      const synthesized: PlantIdentificationResult = {
+        isPlantDetected: true,
+        identified: true,
+        commonName: item.commonName,
+        localizedCommonName: item.commonName,
+        scientificName: item.scientificName,
+        family: item.family || '',
+        likelySpecies: item.scientificName,
+        confidence: 1.0,
+        alternatives: [],
+        candidates: [],
+        characteristics: [item.careSummary],
+        indoorOutdoorSuitability: item.indoorOutdoor,
+        careRequirements: {
+          watering: item.wateringGuidance || 'Check top 2–3 cm before watering.',
+          wateringIntervalDays: item.waterFrequencyDays,
+          sunlight: item.lightDescription,
+          soil: item.soilType || 'Well-draining potting mix',
+          soilMoisturePreference: item.wateringGuidance || 'Moderately moist',
+          humidity: item.humidity,
+          temperature: item.temperatureRange,
+          fertilizer: item.fertilizerType || 'Balanced liquid houseplant fertilizer',
+          fertilizingIntervalDays: item.fertilizingIntervalDays,
+          pruningIntervalDays: item.pruningIntervalDays,
+          pestInspectionDays: item.pestInspectionDays || 14,
+        },
+        suggestedLocation: item.indoorOutdoor === 'outdoor' ? 'Balcony' : 'Living Room Window',
+        locationReason: item.careSummary,
+        warnings: item.petSafe ? [] : [item.toxicityToPets],
+        explanation: item.careSummary,
+        searchEnriched:
+          item.dataSourceTier === 'grounded_research' || item.dataSourceTier === 'supabase_cache',
+        searchProvider: found.provider || item.searchProvider,
+        dataSourceTier: item.dataSourceTier,
+        sourceBadge: item.sourceBadge,
+        upstreamError: item.upstreamError,
+        researchSources: item.researchSources,
+      };
+      setIdentifyResult(synthesized);
+      populateProposalFromResult(synthesized);
+      void loadCareGuideForIdentity(
+        item.commonName,
+        item.scientificName,
+        item.indoorOutdoor,
+      );
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : t('common.errorNetwork'));
+    } finally {
+      setResearchingManual(false);
+    }
+  };
+
+
+  const liveLightCheck = useMemo(() => {
+    const roomName = locationChoice === 'Custom' ? customLocation || 'Custom spot' : locationChoice;
+    const inferred = inferLightNeedFromText(sunlight);
+    return evaluateLocationLightFit(roomName, inferred, identifyResult?.commonName);
+  }, [locationChoice, customLocation, sunlight, identifyResult?.commonName]);
+
+  const totalCompressedKb = useMemo(() => {
+    const totalBytes = capturedImages.reduce((acc, img) => acc + (img.bytes || 0), 0);
+    return totalBytes > 0 ? Math.max(1, Math.round(totalBytes / 1024)) : 0;
+  }, [capturedImages]);
+
+  const filteredPickerPlants = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    if (!q) return PLANTS_CATALOG_SEED.slice(0, 12);
+    return PLANTS_CATALOG_SEED.filter(
+      (p) =>
+        p.commonName.toLowerCase().includes(q) ||
+        p.scientificName.toLowerCase().includes(q) ||
+        (p.category || '').toLowerCase().includes(q),
+    ).slice(0, 12);
+  }, [pickerSearch]);
+
+  const showFallbackPlantPicker = Boolean(
+    mode === 'identify' &&
+      !confirmedSummary &&
+      (apiError ||
+        (identifyResult &&
+          !identifyResult.identified &&
+          identifyResult.dataSourceTier === 'estimated_defaults')),
+  );
+
+  const hasResultVisible = Boolean(identifyResult || diagnosisResult || confirmedSummary);
+
+  return (
+    <div className="space-y-6 max-w-5xl mx-auto">
+      {/* Studio Header & Mode Segmented Switcher */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+            {t('identify.title')}
+          </h1>
+          <p className="text-sm text-[#526057] dark:text-[#B9C5BD]">{t('identify.subtitle')}</p>
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="Camera Studio Mode"
+          className="inline-grid grid-cols-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 shrink-0"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'identify'}
+            onClick={() => {
+              setMode('identify');
+              clearResults();
+            }}
+            className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold min-h-[40px] transition-colors ${
+              mode === 'identify'
+                ? 'bg-[#1F4E3D] text-[#FAF8F3]'
+                : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{t('identify.modeIdentify')}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'diagnose'}
+            onClick={() => {
+              setMode('diagnose');
+              clearResults();
+            }}
+            className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold min-h-[40px] transition-colors ${
+              mode === 'diagnose'
+                ? 'bg-[#8B4D35] text-[#FAF8F3]'
+                : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
+            }`}
+          >
+            <Stethoscope className="w-3.5 h-3.5" />
+            <span>{t('identify.modeDiagnose')}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Camera Viewport + Compression + Capture Controls */}
+      <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-5">
+        {mode === 'diagnose' && plants.length > 0 && (
+          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                Link diagnosis to one of your plants (optional)
+              </p>
+              <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                Allows one-tap treatment plan & automatic schedule updates on that plant.
+              </p>
+            </div>
+            <select
+              aria-label="Target plant for diagnosis"
+              value={targetPlantId}
+              onChange={(e) => setTargetPlantId(e.target.value)}
+              className="rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-medium min-h-[42px]"
+            >
+              <option value="">Unknown / General Leaf Check</option>
+              {plants.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.localizedCommonName || p.commonName} ({p.confirmedLocation})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleOpenCamera()}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[44px]"
+            >
+              <Camera className="w-4 h-4" />
+              <span>{cameraActive ? 'Restart Camera' : t('identify.openCamera')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-4 py-3 text-sm font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#F3EFE6] dark:hover:bg-[#223028] min-h-[44px]"
+            >
+              <Upload className="w-4 h-4" />
+              <span>{t('identify.uploadPhoto')}</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*"
+              onChange={(e) => void handleFileUpload(e)}
+              className="hidden"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] text-[#526057] dark:text-[#9BB39E]">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#1F4E3D] dark:text-[#9BB39E]" />
+            <span>Compressed local upload · Private session</span>
+          </div>
+        </div>
+
+        {cameraError && (
+          <div className="rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] p-3.5 text-xs text-[#C26A4A]">
+            {cameraError}
+          </div>
+        )}
+
+        {cameraActive && (
+          <div className="space-y-3">
+            <div className="relative rounded-2xl overflow-hidden bg-black aspect-video max-h-[420px] flex items-center justify-center">
+              <video ref={videoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+              <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2 pointer-events-none">
+                <span className="rounded-md bg-black/70 px-2.5 py-1 text-[11px] font-medium text-[#FAF8F3]">
+                  {mode === 'identify'
+                    ? 'Frame full plant or 2–3 clear leaves'
+                    : 'Zoom in on affected leaves, undersides, or soil'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleFacing}
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-lg bg-black/75 px-3 py-1.5 text-xs font-medium text-[#FAF8F3] min-h-[38px]"
+                >
+                  <SwitchCamera className="w-3.5 h-3.5" />
+                  <span>Flip</span>
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={handleCapture}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-5 py-2.5 text-sm font-semibold text-[#FAF8F3] min-h-[44px]"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{t('identify.capture')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-4 py-2.5 text-sm font-medium min-h-[44px]"
+              >
+                <X className="w-4 h-4" />
+                <span>{t('identify.cancel')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {capturedImages.length > 0 && !cameraActive && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {capturedImages.map((img, idx) => (
+                <div
+                  key={idx}
+                  className="relative rounded-2xl overflow-hidden border border-[#E4DDD0] dark:border-[#2A3830] aspect-[4/3] bg-[#F3EFE6] dark:bg-[#111714]"
+                >
+                  <PlantImage
+                    userPhotoUrl={img.dataUrl}
+                    alt={`Plant capture ${idx + 1}`}
+                    lazy={false}
+                    aspectClassName="aspect-[4/3]"
+                    className="w-full h-full"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Remove captured photo"
+                    onClick={() => {
+                      setCapturedImages((prev) => prev.filter((_, i) => i !== idx));
+                      clearResults();
+                    }}
+                    className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                  {img.bytes && (
+                    <span className="absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-mono-tabular text-[#FAF8F3]">
+                      {Math.max(1, Math.round(img.bytes / 1024))} KB
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2.5">
+                {capturedImages.some((img) => Boolean(img.base64)) && (
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={() => void (mode === 'identify' ? handleIdentify() : handleDiagnose())}
+                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold text-[#FAF8F3] min-h-[44px] disabled:opacity-60 ${
+                      mode === 'identify'
+                        ? 'bg-[#1F4E3D] hover:bg-[#173B2E]'
+                        : 'bg-[#8B4D35] hover:bg-[#6E3C29]'
+                    }`}
+                  >
+                    {analyzing ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : mode === 'identify' ? (
+                      <Sparkles className="w-4 h-4" />
+                    ) : (
+                      <Stethoscope className="w-4 h-4" />
+                    )}
+                    <span>
+                      {analyzing
+                        ? mode === 'identify'
+                          ? t('identify.analyzing')
+                          : t('identify.diagnosing')
+                        : mode === 'identify'
+                        ? t('identify.analyze')
+                        : t('identify.diagnoseBtn')}
+                    </span>
+                  </button>
+                )}
+
+                {capturedImages.length < 2 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenCamera()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-4 py-2.5 text-sm font-medium min-h-[44px]"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>Add Angle ({capturedImages.length}/2)</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCapturedImages([]);
+                    clearResults();
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm text-[#526057] dark:text-[#B9C5BD] min-h-[44px]"
+                >
+                  <span>{t('identify.cancel')}</span>
+                </button>
+              </div>
+
+              {totalCompressedKb > 0 && (
+                <p className="text-xs font-mono-tabular text-[#526057] dark:text-[#9BB39E]">
+                  Compressed payload: {totalCompressedKb} KB
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {analyzing && (
+          <div
+            className={`rounded-xl border p-4 flex items-center justify-between gap-3 text-sm ${
+              retryingNotice
+                ? 'border-[#D97706]/40 bg-[#FEF6E7] dark:bg-[#2F2515] text-[#8F530B] dark:text-[#F3C677]'
+                : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#1D2923] dark:text-[#F3EFE6]'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+              <span>
+                {progressMessage ||
+                  (mode === 'identify' ? t('identify.analyzing') : t('identify.diagnosing'))}
+              </span>
+            </div>
+            {retryingNotice && (
+              <span className="text-[11px] font-medium shrink-0">
+                {language === 'hi' ? 'स्वचालित पुनः प्रयास' : 'Auto-retrying'}
+              </span>
+            )}
+          </div>
+        )}
+
+        {apiError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[#D97706]/40 bg-[#FEF6E7] dark:bg-[#2F2515] p-3.5 text-xs text-[#8F530B] dark:text-[#F3C677] flex flex-wrap items-center justify-between gap-3"
+          >
+            <span className="font-medium break-words">{sanitizeClientErrorMessage(apiError)}</span>
+            {capturedImages.some((img) => Boolean(img.base64)) && (
+              <button
+                type="button"
+                onClick={() => void (mode === 'identify' ? handleIdentify() : handleDiagnose())}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#8F530B]/40 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Calm Plant List Picker Fallback when AI Identify is busy/unavailable */}
+        {showFallbackPlantPicker && (
+          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                  {language === 'hi'
+                    ? 'या सूची से अपना पौधा तुरंत चुनें'
+                    : 'Or pick your plant from our catalog right now'}
+                </p>
+                <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                  {language === 'hi'
+                    ? 'AI व्यस्त होने पर भी आप तुरंत देखभाल और स्थान चुन सकते हैं।'
+                    : 'Jump straight to choosing where it sits in your home — no waiting required.'}
+                </p>
+              </div>
+              {capturedImages.some((img) => Boolean(img.base64)) && (
+                <button
+                  type="button"
+                  onClick={() => void handleIdentify()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F4E3D]/35 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC]"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#6B7A71] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={pickerSearch}
+                onChange={(e) => setPickerSearch(e.target.value)}
+                placeholder={
+                  language === 'hi'
+                    ? 'पौधे का नाम खोजें (जैसे Money Plant, Tulsi, Monstera)...'
+                    : 'Filter plant list (e.g. Money Plant, Tulsi, Monstera, Snake Plant)...'
+                }
+                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] pl-9 pr-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
+              {filteredPickerPlants.map((item) => {
+                const friendlyName = getDisplayCommonName(item.commonName, item.scientificName, language);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelectFromPlantPicker(item)}
+                    className="text-left rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-2.5 hover:border-[#1F4E3D] transition-colors"
+                  >
+                    <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] truncate">
+                      {friendlyName}
+                    </p>
+                    <p className="text-[10px] text-[#526057] dark:text-[#9BB39E] truncate">
+                      {item.indoorOutdoor === 'outdoor'
+                        ? language === 'hi'
+                          ? 'बाहरी धूप'
+                          : 'Outdoor sun'
+                        : language === 'hi'
+                        ? 'घर की रोशनी'
+                        : 'Indoor light'}{' '}
+                      ·{' '}
+                      {language === 'hi'
+                        ? `हर ${item.waterFrequencyDays} दिन पानी`
+                        : `Water every ${item.waterFrequencyDays}d`}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Post-Save Localized Confirmation Summary Banner */}
+      <AnimatePresence mode="wait">
+        {confirmedSummary && (
+          <motion.section
+            key="confirmed-summary"
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            className="rounded-3xl border border-[#1F4E3D] bg-[#EBF0EA] dark:bg-[#192820] p-6 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="w-6 h-6 text-[#1F4E3D] dark:text-[#9BB39E] shrink-0 mt-0.5" />
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold uppercase tracking-wide text-[#1F4E3D] dark:text-[#9BB39E]">
+                  Plant Added & Care Scheduled
+                </p>
+                <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                  {confirmedSummary.summarySentence}
+                </h2>
+                <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                  First watering session:{' '}
+                  <span className="font-mono-tabular font-semibold">
+                    {confirmedSummary.scheduledDate} · {formatTime12h(confirmedSummary.recommendedTime, language)}
+                  </span>{' '}
+                  · {confirmedSummary.confirmedLocation}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => onDoneNavigate(confirmedSummary.plantId)}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#FAF8F3] min-h-[44px]"
+              >
+                <Eye className="w-4 h-4" />
+                <span>Open Plant Profile</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenPlanner}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#1F4E3D]/40 bg-white dark:bg-[#111714] px-4 py-2.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
+              >
+                <CalendarCheck2 className="w-4 h-4" />
+                <span>View Today&apos;s Planner</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCapturedImages([]);
+                  clearResults();
+                  void handleOpenCamera();
+                }}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-4 py-2.5 text-xs font-medium min-h-[44px]"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Scan Another Plant</span>
+              </button>
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
+
+      {/* IDENTIFY: No Plant Detected — Still allow manual name & add with safe defaults */}
+      {identifyResult && !identifyResult.isPlantDetected && !confirmedSummary && (
+        <section className="rounded-3xl border border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#2E1B15] p-6 space-y-4">
+          <div className="flex items-center gap-2.5 text-[#C26A4A]">
+            <AlertTriangle className="w-5 h-5" />
+            <h2 className="font-display text-xl font-semibold">{t('identify.notPlantTitle')}</h2>
+          </div>
+          <p className="text-sm text-[#526057] dark:text-[#E5CFC7]">
+            {identifyResult.explanation || t('identify.notPlantDesc')}
+          </p>
+          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 space-y-3">
+            <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+              Or enter a plant name manually to save with safe care defaults:
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <input
+                type="text"
+                value={editablePlantName}
+                onChange={(e) => setEditablePlantName(e.target.value)}
+                placeholder="e.g. Money Plant, Monstera, Tulsi..."
+                className="flex-1 min-w-[200px] rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
+              />
+              <button
+                type="button"
+                onClick={handleEditAndAddAnyway}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#FAF8F3] min-h-[42px]"
+              >
+                <Check className="w-4 h-4" />
+                <span>Edit &amp; Add Plant</span>
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              clearResults();
+              void handleOpenCamera();
+            }}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>{t('identify.retake')}</span>
+          </button>
+        </section>
+      )}
+
+      {/* IDENTIFY: Low Confidence / Fallback -> Top 3 Candidates + Direct Edit & Save */}
+      {identifyResult && identifyResult.isPlantDetected && !identifyResult.identified && !confirmedSummary && (
+        <section className="rounded-3xl border border-[#D97706]/40 bg-white dark:bg-[#1A231E] p-6 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 text-[#D97706]">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h2 className="font-display text-xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                {t('identify.uncertainTitle')}
+              </h2>
+              {identifyResult.sourceBadge && (
+                <span className="rounded-md border border-[#D97706]/40 bg-[#FEF6E7] dark:bg-[#2F2515] px-2 py-0.5 text-[11px] font-semibold text-[#8F530B] dark:text-[#F3C677]">
+                  {identifyResult.sourceBadge}
+                </span>
+              )}
+            </div>
+            <span className="rounded-md border border-[#E4DDD0] dark:border-[#2A3830] px-2.5 py-1 text-xs font-mono-tabular text-[#526057] dark:text-[#B9C5BD]">
+              Confidence {Math.round(identifyResult.confidence * 100)}%
+            </span>
+          </div>
+
+          <p className="text-sm text-[#526057] dark:text-[#B9C5BD]">
+            {identifyResult.explanation || t('identify.uncertainDesc')}
+          </p>
+
+          {identifyResult.upstreamError?.message && (
+            <div className="rounded-xl border border-[#D97706]/30 bg-[#FEF6E7] dark:bg-[#2F2515] px-3 py-2 text-xs text-[#8F530B] dark:text-[#F3C677] flex flex-wrap items-center justify-between gap-2">
+              <span>{sanitizeClientErrorMessage(identifyResult.upstreamError.message)}</span>
+              {capturedImages.some((img) => Boolean(img.base64)) && (
+                <button
+                  type="button"
+                  onClick={() => void handleIdentify()}
+                  className="underline font-semibold"
+                >
+                  {language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {(identifyResult.candidates || identifyResult.alternatives).length > 0 && (
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#1D2923] dark:text-[#F3EFE6]">
+                {t('identify.alternatives')}
+              </h3>
+              <div className="grid sm:grid-cols-3 gap-3">
+                {(identifyResult.candidates && identifyResult.candidates.length > 0
+                  ? identifyResult.candidates
+                  : identifyResult.alternatives.map((a) => ({
+                      commonName: a.commonName,
+                      scientificName: a.scientificName,
+                      confidence: a.confidence ?? identifyResult.confidence,
+                      reason: a.reason,
+                    }))
+                )
+                  .slice(0, 3)
+                  .map((cand, i) => {
+                    const busy = pickingCandidate === (cand.scientificName || cand.commonName);
+                    const friendlyCandName = getDisplayCommonName(
+                      cand.commonName,
+                      cand.scientificName,
+                      language,
+                    );
+                    return (
+                      <div
+                        key={i}
+                        role="button"
+                        tabIndex={pickingCandidate ? -1 : 0}
+                        aria-disabled={Boolean(pickingCandidate)}
+                        onClick={() => {
+                          if (!pickingCandidate) void handlePickCandidate(cand);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!pickingCandidate && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            void handlePickCandidate(cand);
+                          }
+                        }}
+                        className={`text-left rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 hover:border-[#1F4E3D] transition-colors space-y-1.5 min-h-[44px] cursor-pointer ${
+                          pickingCandidate ? 'opacity-65 pointer-events-none' : ''
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono-tabular font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
+                            Candidate #{i + 1} · {Math.round((cand.confidence || 0.4) * 100)}%
+                          </span>
+                        </div>
+                        <p className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                          {busy ? 'Loading care profile...' : friendlyCandName}
+                        </p>
+                        <ScientificDetailsToggle
+                          compact
+                          commonName={friendlyCandName}
+                          scientificName={cand.scientificName}
+                          language={language}
+                        />
+                        <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">{cand.reason}</p>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3">
+            <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+              Know this plant? Edit the name &amp; continue with reviewable care defaults (water every 7 days, medium indirect light):
+            </p>
+            <div className="flex flex-wrap gap-2.5">
+              <input
+                type="text"
+                value={editablePlantName}
+                onChange={(e) => setEditablePlantName(e.target.value)}
+                placeholder="Enter plant name to add anyway..."
+                className="w-full sm:flex-1 sm:min-w-[200px] min-w-0 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-sm min-h-[44px]"
+              />
+              <button
+                type="button"
+                onClick={handleEditAndAddAnyway}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#FAF8F3] min-h-[42px]"
+              >
+                <Check className="w-4 h-4" />
+                <span>Edit &amp; Review Care</span>
+              </button>
+            </div>
+          </div>
+
+          {identifyResult.retakeTips && identifyResult.retakeTips.length > 0 && (
+            <div className="rounded-2xl bg-[#FAF8F3] dark:bg-[#111714] border border-[#E4DDD0] dark:border-[#2A3830] p-4 space-y-1.5">
+              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">Tips for a clearer scan:</p>
+              <ul className="list-disc pl-5 text-xs text-[#526057] dark:text-[#B9C5BD] space-y-1">
+                {identifyResult.retakeTips.map((tip, idx) => (
+                  <li key={idx}>{tip}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                clearResults();
+                void handleOpenCamera();
+              }}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>{t('identify.retake')}</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* IDENTIFY: High Confidence -> Verified Care + Photo Background Hint + Location Confirmation */}
+      {identifyResult && identifyResult.isPlantDetected && identifyResult.identified && !confirmedSummary && (
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-6">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DDD0] dark:border-[#2A3830] pb-4">
+            <div className="flex items-start gap-3.5 sm:gap-4 min-w-0 flex-1">
+              <PlantImage
+                commonName={
+                  editablePlantName.trim() ||
+                  identifyResult.plant_name ||
+                  identifyResult.localizedCommonName ||
+                  identifyResult.commonName
+                }
+                scientificName={identifyResult.scientificName}
+                userPhotoUrl={capturedImages[0]?.dataUrl}
+                alt={getDisplayCommonName(
+                  editablePlantName.trim() ||
+                    identifyResult.plant_name ||
+                    identifyResult.localizedCommonName ||
+                    identifyResult.commonName,
+                  identifyResult.scientificName,
+                  language,
+                )}
+                lazy={false}
+                aspectClassName="aspect-square"
+                className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl shrink-0 border border-[#E4DDD0] dark:border-[#2A3830]"
+              />
+              <div className="space-y-1 min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {identifyResult.sourceBadge && (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                        identifyResult.dataSourceTier === 'grounded_research' ||
+                        identifyResult.dataSourceTier === 'supabase_cache'
+                          ? 'border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#223028] text-[#1F4E3D] dark:text-[#D9E5DC]'
+                          : 'border-[#D97706]/35 bg-[#FEF6E7] dark:bg-[#2F2515] text-[#8F530B] dark:text-[#F3C677]'
+                      }`}
+                    >
+                      <Globe className="w-3 h-3" />
+                      <span>{identifyResult.sourceBadge}</span>
+                    </span>
+                  )}
+                  {identifyResult.visionProvider && (
+                    <span className="rounded-md border border-[#E4DDD0] dark:border-[#2A3830] px-2 py-0.5 text-[11px] font-mono-tabular text-[#526057] dark:text-[#B9C5BD]">
+                      {identifyResult.visionProvider}
+                    </span>
+                  )}
+                </div>
+                <h2 className="font-display text-2xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                  {getDisplayCommonName(
+                    editablePlantName.trim() ||
+                      identifyResult.plant_name ||
+                      identifyResult.localizedCommonName ||
+                      identifyResult.commonName,
+                    identifyResult.scientificName,
+                    language,
+                  )}
+                </h2>
+                <ScientificDetailsToggle
+                  compact
+                  commonName={
+                    editablePlantName.trim() ||
+                    identifyResult.plant_name ||
+                    identifyResult.localizedCommonName ||
+                    identifyResult.commonName
+                  }
+                  scientificName={identifyResult.scientificName}
+                  family={identifyResult.family}
+                  language={language}
+                />
+                {identifyResult.upstreamError?.message && (
+                  <p className="text-[11px] text-[#8F530B] dark:text-[#F3C677]">
+                    {sanitizeClientErrorMessage(identifyResult.upstreamError.message)}
+                  </p>
+                )}
+                {bgResearchStatus === 'loading' && (
+                  <p className="inline-flex items-center gap-1.5 text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>
+                      {language === 'hi'
+                        ? 'पृष्ठभूमि में विस्तृत देखभाल जानकारी खोजी जा रही है — आप नीचे स्थान चुन सकते हैं।'
+                        : 'Checking live botanical care details in the background — you can confirm your home spot below now.'}
+                    </span>
+                  </p>
+                )}
+                {bgResearchStatus === 'error' && bgResearchError && (
+                  <div className="inline-flex flex-wrap items-center gap-2 text-[11px] text-[#8F530B] dark:text-[#F3C677]">
+                    <span>{sanitizeClientErrorMessage(bgResearchError)}</span>
+                    {bgResearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => void runBackgroundCareResearch(bgResearchQuery)}
+                        className="underline font-semibold"
+                      >
+                        {language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="text-right">
+              <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                {t('identify.aiConfidenceLabel')}:{' '}
+                <span className="font-mono-tabular font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
+                  {Math.round(identifyResult.confidence * 100)}%
+                </span>
+              </p>
+              <p className="text-[11px] text-[#6B7A71] dark:text-[#9BB39E]">{t('identify.aiConfidenceNote')}</p>
+            </div>
+          </div>
+
+          {/* Structured Gemini Vision Assessment Card */}
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3.5 space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#526057] dark:text-[#9BB39E]">
+                Health Status
+              </p>
+              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                {identifyResult.health_status || 'Healthy'}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3.5 space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#526057] dark:text-[#9BB39E]">
+                Recommended Task
+              </p>
+              <p className="text-xs font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
+                {identifyResult.recommended_task || 'Water thoroughly'}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3.5 space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#526057] dark:text-[#9BB39E]">
+                Watering Schedule
+              </p>
+              <p className="text-xs font-mono-tabular font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                Every {wateringDays} day(s)
+              </p>
+            </div>
+            <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3.5 space-y-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#526057] dark:text-[#9BB39E]">
+                Actionable Care Tips
+              </p>
+              <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                {identifyResult.care_tips || identifyResult.careRequirements.watering}
+              </p>
+            </div>
+          </div>
+
+          <p className="text-sm text-[#1D2923] dark:text-[#F3EFE6] leading-relaxed">{identifyResult.explanation}</p>
+
+          <div>
+            {(() => {
+              const friendlyTopicName = getDisplayCommonName(
+                identifyResult.plant_name || identifyResult.localizedCommonName || identifyResult.commonName,
+                identifyResult.scientificName,
+                language,
+              );
+              return (
+                <ExplainSimplyButton
+                  language={language}
+                  topic={`Explain ${friendlyTopicName} and its care`}
+                  context={`Health: ${identifyResult.health_status || 'Healthy'}. Recommended task: ${identifyResult.recommended_task || 'Water'}. Water every ${wateringDays} days. ${identifyResult.care_tips || ''}`}
+                  fallbackCareText={`${friendlyTopicName}: ${identifyResult.care_tips || identifyResult.careRequirements.watering} Light: ${sunlight}. Water every ${wateringDays} days. Soil: ${identifyResult.careRequirements.soil}.`}
+                />
+              );
+            })()}
+          </div>
+
+          {identifyResult.warnings.length > 0 && (
+            <div className="rounded-2xl bg-[#FDF2EE] dark:bg-[#3A211A] p-4 space-y-1">
+              {identifyResult.warnings.map((w, idx) => (
+                <p key={idx} className="text-xs font-medium text-[#C26A4A] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{w}</span>
+                </p>
+              ))}
+            </div>
+          )}
+
+          {/* Auto-Filled AI Plant Care Guide */}
+          <AiCareGuideCard
+            guide={careGuide}
+            loading={careGuideBusy}
+            error={careGuideError}
+            language={language}
+            onRefresh={() =>
+              void loadCareGuideForIdentity(
+                editablePlantName.trim() || identifyResult.commonName || identifyResult.plant_name || '',
+                identifyResult.scientificName,
+                identifyResult.suggestedLocation,
+                true,
+              )
+            }
+          />
+
+          {/* Interactive Home Location & Photo Background Light Hint Confirmation */}
+          <div className="rounded-2xl bg-[#FAF8F3] dark:bg-[#111714] border border-[#E4DDD0] dark:border-[#2A3830] p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-2">
+                  <Sun className="w-4 h-4 text-[#1F4E3D] dark:text-[#9BB39E]" />
+                  <span>{t('identify.suggestedPlacement')}</span>
+                </h3>
+                {identifyResult.backgroundHints && (
+                  <p className="text-xs text-[#1F4E3D] dark:text-[#9BB39E]">
+                    Detected photo cue:{' '}
+                    <span className="font-semibold capitalize">
+                      {identifyResult.backgroundHints.detectedEnvironment.replace(/_/g, ' ')}
+                    </span>{' '}
+                    — {identifyResult.backgroundHints.observation}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] mb-2">
+                {t('identify.confirmLocation')}
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {HOME_LOCATION_PRESETS.map((preset) => (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    onClick={() => setLocationChoice(preset.name)}
+                    className={`rounded-xl px-3 py-2 text-xs font-medium min-h-[40px] transition-colors ${
+                      locationChoice === preset.name
+                        ? 'bg-[#1F4E3D] text-[#FAF8F3]'
+                        : 'border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6]'
+                    }`}
+                  >
+                    {preset.name}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setLocationChoice('Custom')}
+                  className={`rounded-xl px-3 py-2 text-xs font-medium min-h-[40px] ${
+                    locationChoice === 'Custom'
+                      ? 'bg-[#1F4E3D] text-[#FAF8F3]'
+                      : 'border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6]'
+                  }`}
+                >
+                  Custom Spot
+                </button>
+              </div>
+              {locationChoice === 'Custom' && (
+                <input
+                  type="text"
+                  value={customLocation}
+                  onChange={(e) => setCustomLocation(e.target.value)}
+                  placeholder={t('identify.customLocationPlaceholder')}
+                  className="mt-2.5 w-full sm:w-80 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs"
+                />
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] mb-2">
+                Distance from window / light
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(['right_by_window', 'near_window', 'across_room', 'outdoors'] as LightProximity[]).map((prox) => (
+                  <button
+                    key={prox}
+                    type="button"
+                    onClick={() => setLightProximity(prox)}
+                    className={`rounded-xl px-3 py-2 text-xs font-medium min-h-[42px] text-left ${
+                      lightProximity === prox
+                        ? 'bg-[#1F4E3D] text-[#FAF8F3]'
+                        : 'border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#526057] dark:text-[#B9C5BD]'
+                    }`}
+                  >
+                    {formatProximityLabel(prox)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Live Room-to-Species Light Fit Hint */}
+            <div
+              className={`rounded-xl p-3 text-xs border ${
+                liveLightCheck.fitStatus === 'optimal'
+                  ? 'border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#1C2A22] text-[#1F4E3D] dark:text-[#D9E5DC]'
+                  : liveLightCheck.fitStatus === 'acceptable'
+                  ? 'border-[#D97706]/30 bg-[#FEF6E7] dark:bg-[#2F2515] text-[#8F530B] dark:text-[#F3C677]'
+                  : 'border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#3A211A] text-[#C26A4A]'
+              }`}
+            >
+              {liveLightCheck.hintText}
+            </div>
+          </div>
+
+          {/* Care Requirements Review */}
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+              {t('identify.reviewCareTitle')}
+            </h3>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="sm:col-span-2 lg:col-span-1">
+                <label className="block text-xs text-[#526057] dark:text-[#B9C5BD] mb-1">
+                  Plant Name
+                </label>
+                <input
+                  type="text"
+                  value={editablePlantName}
+                  onChange={(e) => setEditablePlantName(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#526057] dark:text-[#B9C5BD] mb-1">
+                  {t('identify.wateringEvery')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={wateringDays}
+                  onChange={(e) => setWateringDays(Number(e.target.value))}
+                  className="w-full font-mono-tabular rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#526057] dark:text-[#B9C5BD] mb-1">Sunlight</label>
+                <input
+                  type="text"
+                  value={sunlight}
+                  onChange={(e) => setSunlight(e.target.value)}
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#526057] dark:text-[#B9C5BD] mb-1">Fertilizing (days)</label>
+                <input
+                  type="number"
+                  min={7}
+                  max={180}
+                  value={fertilizingDays}
+                  onChange={(e) => setFertilizingDays(Number(e.target.value))}
+                  className="w-full font-mono-tabular rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-[#526057] dark:text-[#B9C5BD] mb-1">Placement Type</label>
+                <select
+                  value={indoorOutdoor}
+                  onChange={(e) => setIndoorOutdoor(e.target.value as 'indoor' | 'outdoor' | 'both')}
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-sm"
+                >
+                  <option value="indoor">Indoor</option>
+                  <option value="outdoor">Outdoor</option>
+                  <option value="both">Indoor / Outdoor</option>
+                </select>
+              </div>
+            </div>
+            <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+              {identifyResult.careRequirements.watering} · {identifyResult.careRequirements.soil} ·{' '}
+              {identifyResult.careRequirements.humidity}
+            </p>
+          </div>
+
+          {identifyResult.researchSources && identifyResult.researchSources.length > 0 && (
+            <div className="border-t border-[#E4DDD0] dark:border-[#2A3830] pt-4 space-y-2">
+              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Verified Care Sources</span>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {identifyResult.researchSources.slice(0, 4).map((src, idx) => (
+                  <a
+                    key={idx}
+                    href={src.url}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1 text-[11px] text-[#1F4E3D] dark:text-[#9BB39E] hover:underline"
+                  >
+                    {src.publisher}: {src.title.slice(0, 42)}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => setReportOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-3.5 py-2.5 text-xs font-medium text-[#526057] dark:text-[#B9C5BD] min-h-[44px]"
+            >
+              <Flag className="w-3.5 h-3.5" />
+              <span>{t('identify.reportWrong')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingPlant}
+              onClick={() => void handleConfirmAndSchedulePlant()}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-6 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[48px] disabled:opacity-60"
+            >
+              {savingPlant ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+              <span>{savingPlant ? t('common.loading') : t('identify.addToMyPlants')}</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* DIAGNOSE: Disease, Pests & Deficiency Scan Card */}
+      {diagnosisResult && (
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DDD0] dark:border-[#2A3830] pb-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide ${
+                    diagnosisResult.severity === 'high'
+                      ? 'border-[#C26A4A]/50 bg-[#FDF2EE] text-[#C26A4A]'
+                      : diagnosisResult.severity === 'moderate'
+                      ? 'border-[#D97706]/50 bg-[#FEF6E7] text-[#8F530B]'
+                      : 'border-[#1F4E3D]/30 bg-[#EBF0EA] text-[#1F4E3D]'
+                  }`}
+                >
+                  {diagnosisResult.category.replace(/_/g, ' ')} · {diagnosisResult.severity} severity
+                </span>
+                {diagnosisResult.visionProvider && (
+                  <span className="rounded-md border border-[#E4DDD0] dark:border-[#2A3830] px-2 py-0.5 text-[11px] font-mono-tabular text-[#526057]">
+                    {diagnosisResult.visionProvider}
+                  </span>
+                )}
+              </div>
+              <h2 className="font-display text-2xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                {diagnosisResult.likelyIssue}
+              </h2>
+              <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                Affected area: {diagnosisResult.affectedArea}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                {t('identify.aiConfidenceLabel')}:{' '}
+                <span className="font-mono-tabular font-semibold text-[#8B4D35] dark:text-[#E5B8A5]">
+                  {Math.round(diagnosisResult.confidence * 100)}%
+                </span>
+              </p>
+              <p className="text-[11px] text-[#6B7A71] dark:text-[#9BB39E]">{t('identify.aiConfidenceNote')}</p>
+            </div>
+          </div>
+
+          <p className="text-sm text-[#1D2923] dark:text-[#F3EFE6] leading-relaxed">
+            {diagnosisResult.summaryExplanation}
+          </p>
+
+          <div>
+            <ExplainSimplyButton
+              language={language}
+              topic={`What is ${diagnosisResult.likelyIssue} and how do I fix it?`}
+              context={`Category: ${diagnosisResult.category}, Severity: ${diagnosisResult.severity}, Affected area: ${diagnosisResult.affectedArea}. ${diagnosisResult.summaryExplanation}`}
+              fallbackCareText={`${diagnosisResult.likelyIssue}: ${diagnosisResult.summaryExplanation} ${diagnosisResult.treatmentSteps.map((s) => `${s.stepNumber}. ${s.title}: ${s.action}`).join(' ')}`}
+            />
+          </div>
+
+          {diagnosisResult.observations.length > 0 && (
+            <div className="space-y-1.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#526057] dark:text-[#9BB39E]">
+                Visual Observations
+              </h3>
+              <ul className="list-disc pl-5 text-xs text-[#1D2923] dark:text-[#F3EFE6] space-y-1">
+                {diagnosisResult.observations.map((obs, idx) => (
+                  <li key={idx}>{obs}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Step-by-Step Treatment Plan */}
+          <div className="space-y-2.5">
+            <h3 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+              Step-by-Step Treatment Plan
+            </h3>
+            <div className="grid sm:grid-cols-2 gap-3">
+              {diagnosisResult.treatmentSteps.map((step) => (
+                <div
+                  key={step.stepNumber}
+                  className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono-tabular font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
+                      Step {step.stepNumber}
+                    </span>
+                    <span className="text-[11px] text-[#526057] dark:text-[#B9C5BD]">{step.timeframe}</span>
+                  </div>
+                  <p className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">{step.title}</p>
+                  <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">{step.action}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Recommended Schedule Adjustment */}
+          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-1">
+            <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+              Recommended Care Schedule Adjustment
+            </p>
+            <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+              {diagnosisResult.scheduleAdjustment.summary}
+              {diagnosisResult.scheduleAdjustment.newWateringIntervalDays
+                ? ` (Proposed watering interval: every ${diagnosisResult.scheduleAdjustment.newWateringIntervalDays} days)`
+                : ''}
+            </p>
+          </div>
+
+          {(careGuide || careGuideBusy) && (
+            <AiCareGuideCard
+              compact
+              guide={careGuide}
+              loading={careGuideBusy}
+              error={careGuideError}
+              language={language}
+              titleOverride={
+                language === 'hi'
+                  ? `${careGuide?.localizedCommonName || careGuide?.commonName || ''} — सामान्य देखभाल गाइड`
+                  : `${careGuide?.localizedCommonName || careGuide?.commonName || 'Plant'} — Baseline Care Reference`
+              }
+              onRefresh={() => {
+                const selectedPlant = plants.find((p) => p.id === targetPlantId);
+                if (selectedPlant) {
+                  void loadCareGuideForIdentity(
+                    selectedPlant.localizedCommonName || selectedPlant.commonName,
+                    selectedPlant.scientificName,
+                    selectedPlant.confirmedLocation,
+                    true,
+                  );
+                }
+              }}
+            />
+          )}
+
+          {treatmentAppliedSummary && (
+            <div className="rounded-2xl border border-[#1F4E3D] bg-[#EBF0EA] dark:bg-[#1C2A22] p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-[#1F4E3D] dark:text-[#D9E5DC]">
+                <p className="font-semibold">
+                  Treatment Plan Applied to {treatmentAppliedSummary.targetPlantName}
+                </p>
+                <p>
+                  Added {treatmentAppliedSummary.addedTasksCount} routine-safe task(s) & logged to Health History
+                  {treatmentAppliedSummary.updatedIntervalDays
+                    ? ` · Watering adjusted to every ${treatmentAppliedSummary.updatedIntervalDays} days`
+                    : ''}
+                  .
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenPlanner}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F4E3D] px-3.5 py-2 text-xs font-semibold text-[#FAF8F3]"
+              >
+                <CalendarCheck2 className="w-3.5 h-3.5" />
+                <span>Open Planner</span>
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => setReportOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-3.5 py-2.5 text-xs font-medium text-[#526057] dark:text-[#B9C5BD] min-h-[44px]"
+            >
+              <Flag className="w-3.5 h-3.5" />
+              <span>{t('identify.reportWrong')}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={applyingTreatment || Boolean(treatmentAppliedSummary)}
+              onClick={() => void handleApplyTreatment()}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#8B4D35] px-6 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#6E3C29] min-h-[48px] disabled:opacity-60"
+            >
+              <Check className="w-4 h-4" />
+              <span>
+                {treatmentAppliedSummary
+                  ? 'Treatment Plan Applied'
+                  : applyingTreatment
+                  ? 'Applying...'
+                  : t('identify.applyTreatment')}
+              </span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Mandatory AI Estimate Disclaimer + Inline Wrong-Result Report Box */}
+      {hasResultVisible && (
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-[#526057] dark:text-[#B9C5BD]">
+              <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                  {t('identify.aiDisclaimerTitle')}
+                </p>
+                <p>{t('identify.aiDisclaimerBody')}</p>
+              </div>
+            </div>
+            {!reportSubmitted ? (
+              <button
+                type="button"
+                onClick={() => setReportOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-medium min-h-[40px]"
+              >
+                <Flag className="w-3.5 h-3.5" />
+                <span>{t('identify.reportWrong')}</span>
+              </button>
+            ) : (
+              <span className="text-xs font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
+                Wrong result reported — thank you.
+              </span>
+            )}
+          </div>
+
+          {reportOpen && !reportSubmitted && (
+            <form
+              onSubmit={(e) => void handleSubmitWrongReport(e)}
+              className="border-t border-[#E4DDD0] dark:border-[#2A3830] pt-3 grid sm:grid-cols-3 gap-2.5 items-end"
+            >
+              <div>
+                <label className="block text-[11px] text-[#526057] dark:text-[#B9C5BD] mb-1">
+                  What looked wrong?
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={reportReason}
+                  onChange={(e) => setReportReason(e.target.value)}
+                  placeholder="e.g. Wrong species or healthy leaves"
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-[#526057] dark:text-[#B9C5BD] mb-1">
+                  Actual plant / issue (if known)
+                </label>
+                <input
+                  type="text"
+                  value={reportCorrectName}
+                  onChange={(e) => setReportCorrectName(e.target.value)}
+                  placeholder="Optional correction"
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                className="rounded-xl bg-[#1D2923] dark:bg-[#1F4E3D] px-4 py-2 text-xs font-semibold text-[#FAF8F3] min-h-[38px]"
+              >
+                Submit Report
+              </button>
+            </form>
+          )}
+        </section>
+      )}
+
+      {/* Recent Camera Scans */}
+      {plantScans.length > 0 && (
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                Recent Camera Scans
+              </h2>
+              <p className="text-xs text-[#526057] dark:text-[#9BB39E]">
+                Stored privately on this device for quick reference.
+              </p>
+            </div>
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {plantScans.slice(0, 6).map((scan) => {
+              const linkedPlant = scan.plantId ? plants.find((pl) => pl.id === scan.plantId) : undefined;
+              const scanCommon = getDisplayCommonName(
+                scan.commonName,
+                scan.scientificName,
+                language,
+              );
+              return (
+              <div
+                key={scan.id}
+                className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3 flex gap-3 items-start"
+              >
+                <PlantImage
+                  commonName={scanCommon}
+                  scientificName={scan.scientificName}
+                  userPhotoUrl={
+                    isUserOwnedPhotoRef(linkedPlant?.photoDataUrl)
+                      ? linkedPlant?.photoDataUrl
+                      : undefined
+                  }
+                  catalogImageUrl={
+                    linkedPlant?.photoDataUrl && !isUserOwnedPhotoRef(linkedPlant.photoDataUrl)
+                      ? linkedPlant.photoDataUrl
+                      : undefined
+                  }
+                  category={linkedPlant?.plantCategory}
+                  alt={scanCommon}
+                  aspectClassName="aspect-square"
+                  className="w-16 h-16 rounded-xl shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-[#526057] dark:text-[#9BB39E]">
+                      {scan.mode}
+                    </span>
+                    <span className="text-[11px] font-mono-tabular text-[#1F4E3D] dark:text-[#9BB39E]">
+                      {Math.round((scan.confidence || 0) * 100)}%
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] truncate">
+                    {scan.likelyIssue || scanCommon}
+                  </p>
+                  <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] line-clamp-2">
+                    {scan.explanation}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-0.5">
+                    {scan.treatmentApplied && (
+                      <span className="text-[10px] font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
+                        Treatment Applied
+                      </span>
+                    )}
+                    {scan.reportedWrong && (
+                      <span className="text-[10px] font-semibold text-[#C26A4A]">Reported Inaccurate</span>
+                    )}
+                    {scan.plantId && (
+                      <button
+                        type="button"
+                        onClick={() => onDoneNavigate(scan.plantId)}
+                        className="text-[10px] font-semibold underline text-[#1F4E3D] dark:text-[#9BB39E]"
+                      >
+                        Open Plant
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Optional Secondary Collapsible Name Lookup (Zero Manual Name Required for Camera ID) */}
+      <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 space-y-4">
+        <button
+          type="button"
+          onClick={() => setShowManualLookup((v) => !v)}
+          className="w-full flex items-center justify-between text-left gap-3"
+        >
+          <span className="text-xs font-semibold text-[#526057] dark:text-[#B9C5BD]">
+            {t('identify.manualSearchTitle')}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[#526057] transition-transform ${showManualLookup ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {showManualLookup && (
+          <div className="space-y-4 pt-2 border-t border-[#E4DDD0] dark:border-[#2A3830]">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!researchingManual && manualQuery.trim().length >= 2) {
+                  void handleManualCatalogLookup();
+                }
+              }}
+              className="flex flex-wrap gap-2.5"
+            >
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-[#6B7A71] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={manualQuery}
+                  onChange={(e) => setManualQuery(e.target.value)}
+                  placeholder={t('identify.manualSearchPlaceholder')}
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] pl-10 pr-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={researchingManual || manualQuery.trim().length < 2}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-4 py-2.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px] disabled:opacity-50"
+              >
+                {researchingManual ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Globe className="w-4 h-4" />
+                )}
+                <span>{researchingManual ? t('plants.researching') : t('identify.researchOnline')}</span>
+              </button>
+            </form>
+
+            {researchingManual && (
+              <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-2 animate-pulse">
+                <div className="h-4 w-44 rounded bg-[#E4DDD0] dark:bg-[#2A3830]" />
+                <div className="h-3 w-full rounded bg-[#E4DDD0] dark:bg-[#2A3830]" />
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};

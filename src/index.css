@@ -1,0 +1,351 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Fraunces", Georgia, serif;
+    --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+    --plantify-canvas: #F7F3E8;
+    --plantify-sidebar: #123524;
+    --plantify-sage: #E4EAD9;
+    --plantify-weather: #F9E8B2;
+    --plantify-stamp-border: #FFFFFF;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    scroll-padding-bottom: 120px;
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: #F7F3E8;
+    color: #1D2923;
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  html.dark body {
+    background-color: #111714;
+    color: #F3EFE6;
+    letter-spacing: 0.01em;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.px-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.bottom-nav-spacer {
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+.toast-above-nav {
+  bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+@media (max-height: 480px) and (orientation: landscape) {
+  .bottom-nav-spacer {
+    padding-bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Tactile perforated postage stamp edge frame (uses subtle radial-gradient teeth on outer border) */
+.stamp-card-interactive {
+  will-change: transform;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.stamp-card-perforated {
+  position: relative;
+  background-color: #FFFFFF;
+  padding: 10px;
+  border-radius: 14px;
+  /* 3 matched layers (ambient lift, close contact, hairline ring) for jump-free shadow interpolation */
+  box-shadow:
+    0 4px 12px -4px rgba(18, 53, 36, 0.08),
+    0 1px 3px 0 rgba(18, 53, 36, 0.06),
+    0 0 0 1px rgba(18, 53, 36, 0.08);
+  background-image:
+    radial-gradient(circle at 8px 0, #F7F3E8 4px, transparent 4.5px),
+    radial-gradient(circle at 8px 100%, #F7F3E8 4px, transparent 4.5px);
+  background-size: 16px 100%;
+  background-repeat: repeat-x;
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (hover: hover) {
+  .stamp-card-interactive:hover {
+    transform: translate3d(0, -6px, 0);
+    z-index: 10;
+  }
+
+  .stamp-card-interactive:hover .stamp-card-perforated {
+    box-shadow:
+      0 20px 36px -10px rgba(18, 53, 36, 0.22),
+      0 8px 16px -6px rgba(18, 53, 36, 0.13),
+      0 0 0 1px rgba(18, 53, 36, 0.18);
+  }
+}
+
+.stamp-card-interactive:focus-within {
+  transform: translate3d(0, -4px, 0);
+  z-index: 10;
+}
+
+.stamp-card-interactive:focus-within .stamp-card-perforated {
+  box-shadow:
+    0 16px 30px -10px rgba(18, 53, 36, 0.18),
+    0 6px 12px -6px rgba(18, 53, 36, 0.11),
+    0 0 0 1px rgba(18, 53, 36, 0.2);
+}
+
+html.dark .stamp-card-perforated {
+  background-color: #24332A;
+  box-shadow:
+    0 6px 16px -4px rgba(0, 0, 0, 0.38),
+    0 2px 5px 0 rgba(0, 0, 0, 0.24),
+    0 0 0 1px rgba(228, 234, 217, 0.14);
+  background-image:
+    radial-gradient(circle at 8px 0, #111714 4px, transparent 4.5px),
+    radial-gradient(circle at 8px 100%, #111714 4px, transparent 4.5px);
+}
+
+@media (hover: hover) {
+  html.dark .stamp-card-interactive:hover .stamp-card-perforated {
+    box-shadow:
+      0 22px 42px -10px rgba(0, 0, 0, 0.66),
+      0 8px 18px -6px rgba(0, 0, 0, 0.44),
+      0 0 0 1px rgba(169, 203, 178, 0.3);
+  }
+}
+
+html.dark .stamp-card-interactive:focus-within .stamp-card-perforated {
+  box-shadow:
+    0 18px 34px -10px rgba(0, 0, 0, 0.58),
+    0 6px 14px -6px rgba(0, 0, 0, 0.36),
+    0 0 0 1px rgba(169, 203, 178, 0.28);
+}
+
+/* Shared smooth elevation lift & matched 3-layer shadow transition for catalog & compact plant cards */
+.plant-card-elevate {
+  will-change: transform;
+  box-shadow:
+    0 4px 12px -4px rgba(18, 53, 36, 0.06),
+    0 1px 3px 0 rgba(18, 53, 36, 0.05),
+    0 0 0 0 rgba(18, 53, 36, 0);
+  transition:
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (hover: hover) {
+  .plant-card-elevate:hover {
+    transform: translate3d(0, -6px, 0);
+    z-index: 10;
+    box-shadow:
+      0 20px 36px -10px rgba(18, 53, 36, 0.19),
+      0 8px 16px -6px rgba(18, 53, 36, 0.11),
+      0 0 0 1px rgba(31, 78, 61, 0.14);
+  }
+}
+
+.plant-card-elevate:focus-within {
+  transform: translate3d(0, -4px, 0);
+  z-index: 10;
+  box-shadow:
+    0 16px 30px -10px rgba(18, 53, 36, 0.16),
+    0 6px 12px -6px rgba(18, 53, 36, 0.09),
+    0 0 0 1px rgba(31, 78, 61, 0.16);
+}
+
+html.dark .plant-card-elevate {
+  box-shadow:
+    0 4px 14px -4px rgba(0, 0, 0, 0.32),
+    0 1px 4px 0 rgba(0, 0, 0, 0.22),
+    0 0 0 0 rgba(169, 203, 178, 0);
+}
+
+@media (hover: hover) {
+  html.dark .plant-card-elevate:hover {
+    box-shadow:
+      0 22px 42px -10px rgba(0, 0, 0, 0.62),
+      0 8px 18px -6px rgba(0, 0, 0, 0.4),
+      0 0 0 1px rgba(169, 203, 178, 0.24);
+  }
+}
+
+html.dark .plant-card-elevate:focus-within {
+  box-shadow:
+    0 18px 34px -10px rgba(0, 0, 0, 0.54),
+    0 6px 14px -6px rgba(0, 0, 0, 0.34),
+    0 0 0 1px rgba(169, 203, 178, 0.22);
+}
+
+.plant-card-elevate-subtle {
+  will-change: transform;
+  box-shadow:
+    0 2px 6px -2px rgba(18, 53, 36, 0.05),
+    0 1px 2px 0 rgba(18, 53, 36, 0.04);
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (hover: hover) {
+  .plant-card-elevate-subtle:hover {
+    transform: translate3d(0, -3px, 0);
+    box-shadow:
+      0 12px 22px -8px rgba(18, 53, 36, 0.16),
+      0 4px 10px -4px rgba(18, 53, 36, 0.09);
+  }
+}
+
+html.dark .plant-card-elevate-subtle {
+  box-shadow:
+    0 2px 8px -2px rgba(0, 0, 0, 0.28),
+    0 1px 3px 0 rgba(0, 0, 0, 0.2);
+}
+
+@media (hover: hover) {
+  html.dark .plant-card-elevate-subtle:hover {
+    box-shadow:
+      0 14px 26px -8px rgba(0, 0, 0, 0.55),
+      0 4px 10px -4px rgba(0, 0, 0, 0.35);
+  }
+}
+
+.stamp-flip-scene {
+  perspective: 1200px;
+}
+
+.stamp-flipper {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.stamp-flipper[data-flipped="true"] {
+  transform: rotateY(180deg);
+}
+
+.stamp-face-preserve {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.stamp-face-front {
+  transform: rotateY(0deg);
+}
+
+.stamp-face-back {
+  transform: rotateY(180deg);
+}
+
+.stamp-flipper[data-reduced-motion="true"] {
+  transition: none !important;
+  transform-style: flat !important;
+  transform: none !important;
+}
+
+.stamp-flipper[data-reduced-motion="true"] .stamp-face-front,
+.stamp-flipper[data-reduced-motion="true"] .stamp-face-back {
+  transform: none !important;
+}
+
+.stamp-flipper[data-reduced-motion="true"][data-flipped="true"] .stamp-face-front,
+.stamp-flipper[data-reduced-motion="true"][data-flipped="false"] .stamp-face-back {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .stamp-card-interactive:hover,
+  .stamp-card-interactive:focus-within,
+  .plant-card-elevate:hover,
+  .plant-card-elevate:focus-within,
+  .plant-card-elevate-subtle:hover {
+    transform: none !important;
+  }
+
+  .stamp-flip-scene {
+    perspective: none;
+  }
+
+  .stamp-flipper,
+  .stamp-flipper[data-flipped="true"],
+  .stamp-face-front,
+  .stamp-face-back {
+    transform: none !important;
+    transform-style: flat !important;
+    transition: none !important;
+  }
+
+  .stamp-flipper[data-flipped="true"] .stamp-face-front,
+  .stamp-flipper[data-flipped="false"] .stamp-face-back {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}

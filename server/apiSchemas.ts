@@ -30,6 +30,56 @@ const SEVERITY_ENUM = z.enum(['low', 'moderate', 'high']);
 
 const optionalTrimmedString = (max: number) => z.string().max(max).optional();
 
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATE_YYYYMMDD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+const timeHHMMString = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || TIME_HHMM_REGEX.test(v), {
+    message: 'Time must be in HH:MM (24-hour) format.',
+  });
+
+const optionalTimeHHMMString = timeHHMMString.optional();
+
+const dateYYYYMMDDString = z
+  .string()
+  .trim()
+  .refine((v) => DATE_YYYYMMDD_REGEX.test(v), {
+    message: 'Date must be in YYYY-MM-DD format.',
+  });
+
+const optionalDateYYYYMMDDString = z
+  .string()
+  .trim()
+  .refine((v) => v === '' || DATE_YYYYMMDD_REGEX.test(v), {
+    message: 'Date must be in YYYY-MM-DD format.',
+  })
+  .optional();
+
+const boundedTimestampSchema = z
+  .union([
+    z.string().max(64),
+    z.number().finite(),
+    z.null(),
+    z
+      .object({
+        seconds: z.number().finite(),
+        nanoseconds: z.number().finite().optional(),
+      })
+      .strict(),
+  ])
+  .optional();
+
+const storagePathItemSchema = z
+  .string()
+  .trim()
+  .min(10)
+  .max(320)
+  .refine((v) => !v.includes('..') && !v.includes('\\'), {
+    message: 'Invalid storage path.',
+  });
+
 // ---------------------------------------------------------------------------
 // GET /api/health & GET /api/planner/cron-status
 // ---------------------------------------------------------------------------
@@ -156,7 +206,7 @@ export const aiCareGuideBodySchema = z
 // ---------------------------------------------------------------------------
 export const catalogSearchBodySchema = z
   .object({
-    query: z.string().max(120),
+    query: z.string().trim().min(1, 'Enter a plant name to search.').max(120),
     language: LANGUAGE_ENUM.optional(),
     environmentNote: optionalTrimmedString(200),
   })
@@ -273,18 +323,17 @@ export const aiChatBodySchema = z
 export const revokeSessionsBodySchema = z.object({}).strict();
 
 // ---------------------------------------------------------------------------
-// GET /api/storage/signed-url
+// GET /api/storage/signed-url & POST /api/storage/signed-urls
 // ---------------------------------------------------------------------------
 export const storageSignedUrlQuerySchema = z
   .object({
-    path: z
-      .string()
-      .trim()
-      .min(10)
-      .max(320)
-      .refine((v) => !v.includes('..') && !v.includes('\\'), {
-        message: 'Invalid storage path.',
-      }),
+    path: storagePathItemSchema,
+  })
+  .strict();
+
+export const storageSignedUrlsBatchBodySchema = z
+  .object({
+    paths: z.array(storagePathItemSchema).min(1).max(100),
   })
   .strict();
 
@@ -362,22 +411,22 @@ const timeBlockSchema = z
   .object({
     id: z.string().min(1).max(80),
     slotType: z.enum(['free', 'busy', 'preferred_care', 'break']),
-    startTime: z.string().max(10),
-    endTime: z.string().max(10),
+    startTime: timeHHMMString,
+    endTime: timeHHMMString,
     label: z.string().max(120),
   })
   .strict();
 
 const dayRoutineSchema = z
   .object({
-    wakeUpTime: z.string().max(10),
-    sleepTime: z.string().max(10),
-    workStartTime: z.string().max(10),
-    workEndTime: z.string().max(10),
-    lunchStartTime: z.string().max(10),
-    lunchEndTime: z.string().max(10),
-    preferredCareStart: z.string().max(10),
-    preferredCareEnd: z.string().max(10),
+    wakeUpTime: timeHHMMString,
+    sleepTime: timeHHMMString,
+    workStartTime: timeHHMMString,
+    workEndTime: timeHHMMString,
+    lunchStartTime: timeHHMMString,
+    lunchEndTime: timeHHMMString,
+    preferredCareStart: timeHHMMString,
+    preferredCareEnd: timeHHMMString,
     freePeriods: z.array(timeBlockSchema).max(20).default([]),
     busyPeriods: z.array(timeBlockSchema).max(20).default([]),
   })
@@ -393,11 +442,11 @@ const userScheduleSchema = z
     weeklyCustom: z.record(z.string().max(10), dayRoutineSchema).optional(),
     commuteMinutes: z.number().int().min(0).max(360).optional(),
     quietHoursEnabled: z.boolean().optional(),
-    quietHoursStart: optionalTrimmedString(10),
-    quietHoursEnd: optionalTrimmedString(10),
+    quietHoursStart: optionalTimeHHMMString,
+    quietHoursEnd: optionalTimeHHMMString,
     unavailableDays: z.array(z.number().int().min(0).max(6)).max(7).default([]),
     lastReplannedAt: optionalTrimmedString(60),
-    updatedAt: z.unknown().optional(),
+    updatedAt: boundedTimestampSchema,
   })
   .strict();
 
@@ -418,17 +467,17 @@ const plannerPlantSchema = z
     confirmedLocation: z.string().max(120).default(''),
     indoorOutdoor: INDOOR_OUTDOOR_ENUM.default('indoor'),
     growthStage: GROWTH_STAGE_ENUM.default('mature'),
-    lastWateredDate: optionalTrimmedString(40),
+    lastWateredDate: optionalDateYYYYMMDDString,
     lastWateredAt: optionalTrimmedString(60),
-    lastFertilizedDate: optionalTrimmedString(40),
-    lastPrunedDate: optionalTrimmedString(40),
-    lastMistedDate: optionalTrimmedString(40),
-    lastRepottedDate: optionalTrimmedString(40),
-    lastPestCheckDate: optionalTrimmedString(40),
+    lastFertilizedDate: optionalDateYYYYMMDDString,
+    lastPrunedDate: optionalDateYYYYMMDDString,
+    lastMistedDate: optionalDateYYYYMMDDString,
+    lastRepottedDate: optionalDateYYYYMMDDString,
+    lastPestCheckDate: optionalDateYYYYMMDDString,
     plantCategory: optionalTrimmedString(80),
     notes: optionalTrimmedString(1000),
-    createdAt: z.unknown().optional(),
-    updatedAt: z.unknown().optional(),
+    createdAt: boundedTimestampSchema,
+    updatedAt: boundedTimestampSchema,
   })
   .strict();
 
@@ -487,7 +536,7 @@ const plannerCareProfileSchema = z
     researchSources: z.array(researchSourceSchema).max(10).optional(),
     sourceConflicts: z.array(z.string().max(300)).max(10).optional(),
     lastResearchedAt: optionalTrimmedString(60),
-    updatedAt: z.unknown().optional(),
+    updatedAt: boundedTimestampSchema,
   })
   .strict();
 
@@ -499,10 +548,10 @@ const plannerTaskSchema = z
     plantName: z.string().min(1).max(140),
     plantPhoto: optionalTrimmedString(2048),
     taskType: TASK_TYPE_ENUM,
-    scheduledDate: z.string().min(1).max(40),
-    recommendedTime: z.string().max(20),
-    safeWindowStart: optionalTrimmedString(20),
-    safeWindowEnd: optionalTrimmedString(20),
+    scheduledDate: dateYYYYMMDDString,
+    recommendedTime: timeHHMMString,
+    safeWindowStart: optionalTimeHHMMString,
+    safeWindowEnd: optionalTimeHHMMString,
     estimatedMinutes: z.number().int().min(1).max(240).default(5),
     instructions: z.string().max(600).default(''),
     priority: TASK_PRIORITY_ENUM.default('medium'),
@@ -514,8 +563,8 @@ const plannerTaskSchema = z
     weatherAdjusted: z.boolean().optional(),
     adjustmentReason: optionalTrimmedString(300),
     weatherAction: z.enum(['none', 'skipped', 'delayed', 'advanced', 'extended']).optional(),
-    originalScheduledDate: optionalTrimmedString(40),
-    originalRecommendedTime: optionalTrimmedString(20),
+    originalScheduledDate: optionalDateYYYYMMDDString,
+    originalRecommendedTime: optionalTimeHHMMString,
     weatherReasonEn: optionalTrimmedString(300),
     weatherReasonHi: optionalTrimmedString(300),
     weatherOverrideKept: z.boolean().optional(),
@@ -524,8 +573,8 @@ const plannerTaskSchema = z
     isEstimated: z.boolean().optional(),
     estimatedReason: optionalTrimmedString(200),
     completedAt: optionalTrimmedString(60),
-    createdAt: z.unknown().optional(),
-    updatedAt: z.unknown().optional(),
+    createdAt: boundedTimestampSchema,
+    updatedAt: boundedTimestampSchema,
   })
   .strict();
 
@@ -534,20 +583,20 @@ const plannerHealthSchema = z
     id: z.string().min(1).max(120),
     ownerId: optionalTrimmedString(120),
     plantId: z.string().min(1).max(120),
-    eventDate: z.string().max(40),
+    eventDate: optionalDateYYYYMMDDString.default(''),
     issueType: HEALTH_ISSUE_ENUM,
     severity: SEVERITY_ENUM,
     description: z.string().max(800),
     photoDataUrl: optionalTrimmedString(2048),
     resolved: z.boolean().default(false),
-    createdAt: z.unknown().optional(),
-    updatedAt: z.unknown().optional(),
+    createdAt: boundedTimestampSchema,
+    updatedAt: boundedTimestampSchema,
   })
   .strict();
 
 const dailyWeatherSchema = z
   .object({
-    date: z.string().min(8).max(20),
+    date: dateYYYYMMDDString,
     tempMaxC: z.number().finite().min(-60).max(70),
     tempMinC: z.number().finite().min(-60).max(70),
     humidityAvg: z.number().finite().min(0).max(100),
@@ -572,6 +621,75 @@ export const plannerReplanBodySchema = z
     longitude: z.number().finite().min(-180).max(180).optional(),
     horizonDays: z.number().int().min(1).max(28).optional(),
     maxTasksPerDay: z.number().int().min(1).max(20).optional(),
+  })
+  .strict();
+
+// ---------------------------------------------------------------------------
+// Mobile-First Notifications & Web Push (/api/notifications/*)
+// ---------------------------------------------------------------------------
+const pushSubscriptionKeysSchema = z
+  .object({
+    p256dh: z.string().trim().min(20).max(256),
+    auth: z.string().trim().min(12).max(128),
+  })
+  .strict();
+
+export const notificationSubscribeBodySchema = z
+  .object({
+    subscription: z
+      .object({
+        endpoint: z.string().trim().url().max(2048),
+        expirationTime: z.number().nullable().optional(),
+        keys: pushSubscriptionKeysSchema,
+      })
+      .strict(),
+    platform: z.enum(['android', 'ios', 'desktop']).optional(),
+    isStandalone: z.boolean().optional(),
+    timezone: optionalTrimmedString(80),
+    language: LANGUAGE_ENUM.optional(),
+    quietHoursEnabled: z.boolean().optional(),
+    quietHoursStart: optionalTimeHHMMString,
+    quietHoursEnd: optionalTimeHHMMString,
+    vacationMode: z.boolean().optional(),
+    caretakerConfigured: z.boolean().optional(),
+  })
+  .strict();
+
+export const notificationUnsubscribeBodySchema = z
+  .object({
+    endpoint: z.string().trim().url().max(2048).optional(),
+  })
+  .strict();
+
+const notificationReminderItemSchema = z
+  .object({
+    taskId: z.string().trim().min(1).max(140),
+    plantId: z.string().trim().min(1).max(120),
+    plantName: z.string().trim().min(1).max(140),
+    taskType: TASK_TYPE_ENUM,
+    scheduledDate: dateYYYYMMDDString,
+    recommendedTime: timeHHMMString,
+    instructions: z.string().max(400).default(''),
+    reminderKind: z.enum(['care', 'holiday_caretaker']).optional(),
+  })
+  .strict();
+
+export const notificationSyncScheduleBodySchema = z
+  .object({
+    reminders: z.array(notificationReminderItemSchema).max(60),
+    timezone: optionalTrimmedString(80),
+    language: LANGUAGE_ENUM.optional(),
+    quietHoursEnabled: z.boolean().optional(),
+    quietHoursStart: optionalTimeHHMMString,
+    quietHoursEnd: optionalTimeHHMMString,
+    vacationMode: z.boolean().optional(),
+    caretakerConfigured: z.boolean().optional(),
+  })
+  .strict();
+
+export const notificationTestBodySchema = z
+  .object({
+    language: LANGUAGE_ENUM.optional(),
   })
   .strict();
 

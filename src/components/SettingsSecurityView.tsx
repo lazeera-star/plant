@@ -1,15 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
   Bell,
+  BellOff,
   Check,
+  CheckCircle2,
   Download,
   FileText,
   KeyRound,
   LogOut,
   Moon,
+  PlusSquare,
+  RefreshCw,
+  Share,
   ShieldCheck,
+  Smartphone,
   Trash2,
   UserRound,
   Volume2,
@@ -18,21 +24,39 @@ import {
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGUAGES } from '../i18n';
 import {
-  getBrowserNotificationPermission,
+  fetchWebPushServerConfig,
+  getExistingWebPushSubscription,
+  notifyServiceWorkerScheduleRefresh,
   requestBrowserNotificationPermission,
-  showLocalTaskNotification,
+  sendMobileTestNotification,
+  subscribeDeviceToWebPush,
+  syncMobilePushScheduleToServer,
+  unsubscribeDeviceFromWebPush,
 } from '../lib/localReminders';
+import {
+  readNotificationEnvironmentSnapshot,
+  resolveMobileNotificationUiState,
+} from '../lib/mobileNotificationPlatform';
 import { play, useSoundPreferences } from '../lib/sound';
 import {
   updateSupabasePassword,
   type SupabasePlantRow,
   type SupabaseProfileRow,
 } from '../lib/supabase';
-import type { SupportedLanguage, ThemePreference, UserProfile, UserSchedule } from '../types';
+import type {
+  CareTask,
+  SupportedLanguage,
+  ThemePreference,
+  UserProfile,
+  UserSchedule,
+} from '../types';
 import { EmergencyCaretakerPanel } from './EmergencyCaretakerPanel';
-import { PrivacyNoticePage } from './PrivacyNoticePage';
 import { PWAInstallButton } from './PWAInstallButton';
 import { RoutineOnboarding } from './RoutineOnboarding';
+
+const PrivacyNoticePage = lazy(() =>
+  import('./PrivacyNoticePage').then((m) => ({ default: m.PrivacyNoticePage })),
+);
 
 interface SettingsSecurityViewProps {
   user: User;
@@ -44,6 +68,8 @@ interface SettingsSecurityViewProps {
   language: SupportedLanguage;
   theme: ThemePreference;
   schedule: UserSchedule | null;
+  tasks?: CareTask[];
+  vacationMode?: boolean;
   onSaveOwnerName: (fullName: string) => Promise<unknown>;
   onChangeLanguage: (lang: SupportedLanguage) => Promise<void>;
   onChangeTheme: (theme: ThemePreference) => Promise<void>;
@@ -66,6 +92,8 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
   language,
   theme,
   schedule,
+  tasks = [],
+  vacationMode = false,
   onSaveOwnerName,
   onChangeLanguage,
   onChangeTheme,
@@ -100,50 +128,204 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteErr, setDeleteErr] = useState<string | null>(null);
 
-  const [notifPermission, setNotifPermission] = useState(() => getBrowserNotificationPermission());
+  const [notifSnapshot, setNotifSnapshot] = useState(() => readNotificationEnvironmentSnapshot());
+  const [explainingPermission, setExplainingPermission] = useState(false);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [vapidConfigured, setVapidConfigured] = useState(false);
+  const [notifBusy, setNotifBusy] = useState(false);
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
   const [showPrivacyNotice, setShowPrivacyNotice] = useState(false);
+
+  const caretakerConfigured = Boolean(
+    profileRow?.caretaker_phone?.trim() || profileRow?.caretaker_name?.trim(),
+  );
+
+  const refreshPassiveNotificationState = useCallback(async () => {
+    setNotifSnapshot(readNotificationEnvironmentSnapshot());
+    const [existingSub, serverCfg] = await Promise.all([
+      getExistingWebPushSubscription(),
+      fetchWebPushServerConfig(),
+    ]);
+    setPushSubscribed(Boolean(existingSub));
+    setVapidConfigured(serverCfg.webPushConfigured);
+  }, []);
 
   useEffect(() => {
     setMyNameInput(ownerName);
   }, [ownerName]);
 
-  const handleEnableNotifications = async () => {
-    const result = await requestBrowserNotificationPermission();
-    setNotifPermission(result);
-    if (result === 'granted') {
-      play('notification');
-      setNotifFeedback(
-        isHi
-          ? 'ब्राउज़र रिमाइंडर चालू हो गए हैं।'
-          : 'Browser care reminders are now enabled.',
-      );
-    } else if (result === 'denied') {
-      play('error');
-      setNotifFeedback(
-        isHi
-          ? 'ब्राउज़र सेटिंग में नोटिफ़िकेशन अवरुद्ध हैं — आप इन-ऐप नोटिफ़िकेशन सेंटर उपयोग कर सकते हैं।'
-          : 'Notifications are blocked in browser settings — in-app alerts remain active.',
-      );
+  useEffect(() => {
+    void refreshPassiveNotificationState();
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshPassiveNotificationState();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [refreshPassiveNotificationState]);
+
+  const notifUi = resolveMobileNotificationUiState({
+    snapshot: notifSnapshot,
+    explainingPermission,
+    pushSubscribed,
+  });
+
+  const handleStartEnableFlow = () => {
+    const snap = readNotificationEnvironmentSnapshot();
+    setNotifSnapshot(snap);
+    setNotifFeedback(null);
+    if (snap.notificationPermission === 'denied') {
+      // Never repeatedly prompt when already denied.
+      setExplainingPermission(false);
+      return;
+    }
+    setExplainingPermission(true);
+  };
+
+  const handleConfirmEnableNotifications = async () => {
+    setNotifBusy(true);
+    setNotifFeedback(null);
+    try {
+      const result = await requestBrowserNotificationPermission();
+      const updatedSnap = readNotificationEnvironmentSnapshot();
+      setNotifSnapshot(updatedSnap);
+      setExplainingPermission(false);
+
+      if (result === 'granted') {
+        const subRes = await subscribeDeviceToWebPush({
+          schedule,
+          language,
+          vacationMode,
+          caretakerConfigured,
+        });
+        setPushSubscribed(subRes.subscribed);
+        setVapidConfigured(subRes.vapidConfigured);
+
+        if (subRes.subscribed && tasks.length > 0) {
+          await syncMobilePushScheduleToServer({
+            tasks,
+            schedule,
+            todayStr,
+            language,
+            vacationMode,
+            caretakerConfigured,
+          });
+        }
+        await notifyServiceWorkerScheduleRefresh(user.id, schedule, {
+          language,
+          vacationMode,
+          caretakerConfigured,
+        });
+
+        play('notification');
+        setNotifFeedback(
+          subRes.subscribed
+            ? isHi
+              ? 'नोटिफ़िकेशन और बैकग्राउंड Web Push चालू हो गए हैं।'
+              : 'Notifications enabled — background Web Push is active for this device.'
+            : isHi
+            ? 'रिमाइंडर चालू हो गए हैं (ऐप खुला या सक्रिय होने पर सूचनाएँ आएँगी)।'
+            : 'Notifications enabled for active Service Worker reminders.',
+        );
+      } else if (result === 'denied') {
+        play('error');
+        setPushSubscribed(false);
+        setNotifFeedback(
+          isHi
+            ? 'ब्राउज़र सेटिंग में नोटिफ़िकेशन अवरुद्ध हैं — इन-ऐप अलर्ट सक्रिय हैं।'
+            : 'Browser notifications are blocked — in-app alerts remain active as a fallback.',
+        );
+      }
+    } finally {
+      setNotifBusy(false);
     }
   };
 
-  const handleSendTestNotification = () => {
-    play('notification');
-    if (notifPermission === 'granted') {
-      showLocalTaskNotification({
-        title: isHi ? 'Plantify देखभाल रिमाइंडर' : 'Plantify Care Reminder',
-        body: isHi
-          ? 'यह एक परीक्षण सूचना है — शांत समय में सूचनाएँ अपने आप रुक जाती हैं।'
-          : 'Test alert — reminders automatically pause during quiet hours.',
-        tag: 'plantify-test-reminder',
-      });
+  const handleTurnOffPush = async () => {
+    setNotifBusy(true);
+    setNotifFeedback(null);
+    try {
+      await unsubscribeDeviceFromWebPush();
+      setPushSubscribed(false);
+      setNotifFeedback(
+        isHi
+          ? 'इस डिवाइस के लिए बैकग्राउंड पुश बंद कर दिया गया है। इन-ऐप अलर्ट सक्रिय रहेंगे।'
+          : 'Background push disabled for this device. In-app alerts remain active.',
+      );
+    } finally {
+      setNotifBusy(false);
     }
-    setNotifFeedback(
-      isHi
-        ? 'परीक्षण सूचना भेजी गई।'
-        : 'Test care alert sent.',
-    );
+  };
+
+  const handleRecheckBlockedPermission = async () => {
+    setNotifBusy(true);
+    setNotifFeedback(null);
+    try {
+      const snap = readNotificationEnvironmentSnapshot();
+      setNotifSnapshot(snap);
+      if (snap.notificationPermission === 'granted') {
+        const subRes = await subscribeDeviceToWebPush({
+          schedule,
+          language,
+          vacationMode,
+          caretakerConfigured,
+        });
+        setPushSubscribed(subRes.subscribed);
+        setVapidConfigured(subRes.vapidConfigured);
+        play('notification');
+        setNotifFeedback(
+          isHi
+            ? 'अनुमति पुनः सक्रिय पाई गई — रिमाइंडर चालू हो गए हैं।'
+            : 'Permission detected — care reminders are now enabled.',
+        );
+      } else {
+        setNotifFeedback(
+          isHi
+            ? 'ब्राउज़र सेटिंग में अभी भी अवरुद्ध है — इन-ऐप अलर्ट सक्रिय हैं।'
+            : 'Still blocked in browser settings — in-app alerts remain active.',
+        );
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    setNotifBusy(true);
+    play('notification');
+    try {
+      const res = await sendMobileTestNotification({ language });
+      if (res.channel === 'web_push') {
+        setNotifFeedback(
+          isHi
+            ? 'बैकग्राउंड Web Push परीक्षण सूचना भेजी गई।'
+            : 'Test care alert sent via background Web Push.',
+        );
+      } else if (res.channel === 'service_worker') {
+        setNotifFeedback(
+          isHi
+            ? 'सर्विस वर्कर परीक्षण सूचना भेजी गई।'
+            : 'Test care alert delivered via Service Worker.',
+        );
+      } else if (res.channel === 'window_notification') {
+        setNotifFeedback(
+          isHi ? 'परीक्षण सूचना भेजी गई।' : 'Test care alert sent.',
+        );
+      } else {
+        setNotifFeedback(
+          isHi
+            ? 'ब्राउज़र अनुमति न होने से केवल इन-ऐप अलर्ट सक्रिय है।'
+            : 'In-app alerts are active (enable browser notifications above for system alerts).',
+        );
+      }
+    } finally {
+      setNotifBusy(false);
+    }
   };
 
   const handleSaveMyName = async (e: React.FormEvent) => {
@@ -407,11 +589,12 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
       {/* Notifications & Quiet Hours Summary */}
       <section
         aria-label={isHi ? 'नोटिफ़िकेशन सेटिंग्स' : 'Notifications'}
+        data-testid="settings-notifications-section"
         className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-[#123524] dark:text-[#9BB39E]">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[#123524] dark:text-[#9BB39E]">
               <Bell className="w-4 h-4 shrink-0" />
               <h2 className="font-display text-lg sm:text-xl font-semibold text-[#123524] dark:text-[#F3EFE6]">
                 {isHi ? 'सूचनाएँ और रिमाइंडर' : 'Notifications'}
@@ -426,53 +609,274 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
                 ? 'नीचे दैनिक दिनचर्या में शांत समय (Quiet Hours) सेट कर सकते हैं।'
                 : 'Configure quiet hours in your daily routine below.'}
             </p>
+            {vacationMode && (
+              <p className="text-[11px] font-medium text-[#8C6239] dark:text-[#E5B88B]">
+                {isHi
+                  ? 'अवकाश मोड सक्रिय: प्रति दिन अधिकतम एक केयरटेकर रिमाइंडर भेजा जाता है।'
+                  : 'Holiday Mode active: sends at most one caretaker handoff reminder per day.'}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+            {notifUi.status === 'not_enabled' && (
               <button
                 type="button"
-                onClick={() => void handleEnableNotifications()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px]"
+                data-testid="enable-reminders-btn"
+                disabled={notifBusy}
+                onClick={handleStartEnableFlow}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] disabled:opacity-60"
               >
-                <Bell className="w-4 h-4" />
+                <Bell className="w-4 h-4 shrink-0" />
                 <span>{isHi ? 'रिमाइंडर चालू करें' : 'Enable reminders'}</span>
               </button>
             )}
+
+            {notifUi.status === 'enabled' && pushSubscribed && (
+              <button
+                type="button"
+                data-testid="turn-off-push-btn"
+                disabled={notifBusy}
+                onClick={() => void handleTurnOffPush()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-4 py-2 text-xs font-semibold text-[#123524] dark:text-[#F3EFE6] hover:bg-[#E4EAD9] dark:hover:bg-[#223028] min-h-[48px] disabled:opacity-60"
+              >
+                <BellOff className="w-3.5 h-3.5 shrink-0" />
+                <span>{isHi ? 'बैकग्राउंड पुश बंद करें' : 'Turn off push'}</span>
+              </button>
+            )}
+
+            {notifUi.status === 'enabled' && !pushSubscribed && vapidConfigured && (
+              <button
+                type="button"
+                data-testid="connect-background-push-btn"
+                disabled={notifBusy}
+                onClick={() => void handleConfirmEnableNotifications()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] disabled:opacity-60"
+              >
+                <Smartphone className="w-4 h-4 shrink-0" />
+                <span>{isHi ? 'बैकग्राउंड पुश जोड़ें' : 'Connect background push'}</span>
+              </button>
+            )}
+
             <button
               type="button"
+              data-testid="test-alert-btn"
               data-sound="none"
-              onClick={handleSendTestNotification}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-4 py-2 text-xs font-semibold text-[#123524] dark:text-[#F3EFE6] hover:bg-[#E4EAD9] dark:hover:bg-[#223028] min-h-[48px]"
+              disabled={notifBusy}
+              onClick={() => void handleSendTestNotification()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-4 py-2 text-xs font-semibold text-[#123524] dark:text-[#F3EFE6] hover:bg-[#E4EAD9] dark:hover:bg-[#223028] min-h-[48px] disabled:opacity-60"
             >
-              <Bell className="w-3.5 h-3.5" />
+              <Bell className="w-3.5 h-3.5 shrink-0" />
               <span>{isHi ? 'टेस्ट अलर्ट' : 'Test alert'}</span>
             </button>
           </div>
         </div>
 
-        <div className="text-xs text-[#526057] dark:text-[#B9C5BD] flex flex-wrap items-center gap-2">
-          <span className="font-semibold text-[#123524] dark:text-[#F3EFE6]">
-            {isHi ? 'ब्राउज़र स्थिति:' : 'Browser status:'}
-          </span>
-          <span>
-            {notifPermission === 'granted'
-              ? isHi
-                ? 'अनुमति मिली'
-                : 'Enabled'
-              : notifPermission === 'denied'
-              ? isHi
-                ? 'अवरुद्ध (इन-ऐप अलर्ट चालू)'
-                : 'Blocked (in-app alerts active)'
-              : notifPermission === 'unsupported'
-              ? isHi
-                ? 'इस ब्राउज़र में समर्थित नहीं'
-                : 'In-app alerts only'
+        {/* Clear Status Summary Bar */}
+        <div
+          data-testid="notification-status-summary"
+          className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {notifUi.status === 'enabled' ? (
+              <CheckCircle2 className="w-4 h-4 text-[#123524] dark:text-[#A9CBB2] shrink-0" />
+            ) : notifUi.status === 'install_required_ios' ? (
+              <Smartphone className="w-4 h-4 text-[#8C6239] dark:text-[#E5B88B] shrink-0" />
+            ) : (
+              <Bell className="w-4 h-4 text-[#526057] dark:text-[#B9C5BD] shrink-0" />
+            )}
+            <span className="font-semibold text-[#123524] dark:text-[#F3EFE6]">
+              {notifUi.status === 'enabled'
+                ? isHi
+                  ? 'सूचनाएँ चालू हैं'
+                  : 'Notifications enabled'
+                : notifUi.status === 'permission_required'
+                ? isHi
+                  ? 'अनुमति आवश्यक है'
+                  : 'Permission required'
+                : notifUi.status === 'blocked'
+                ? isHi
+                  ? 'ब्राउज़र सूचनाएँ अवरुद्ध हैं'
+                  : 'Browser notifications blocked'
+                : notifUi.status === 'install_required_ios'
+                ? isHi
+                  ? 'सूचनाएँ चालू करने के लिए Plantify इंस्टॉल करें'
+                  : 'Install Plantify to enable notifications'
+                : notifUi.status === 'unsupported'
+                ? isHi
+                  ? 'इस ब्राउज़र में वेब पुश समर्थित नहीं'
+                  : 'Browser push unavailable'
+                : isHi
+                ? 'सूचनाएँ अभी चालू नहीं हैं'
+                : 'Notifications not enabled'}
+            </span>
+          </div>
+
+          <span className="text-[11px] font-medium text-[#526057] dark:text-[#B9C5BD]">
+            {notifUi.status === 'enabled'
+              ? pushSubscribed
+                ? isHi
+                  ? 'बैकग्राउंड Web Push सक्रिय'
+                  : 'Background Web Push active'
+                : isHi
+                ? 'सर्विस वर्कर और इन-ऐप अलर्ट सक्रिय'
+                : 'Service Worker & in-app alerts active'
               : isHi
-              ? 'अभी अनुमति नहीं मांगी गई'
-              : 'Not yet enabled'}
+              ? 'इन-ऐप अलर्ट सक्रिय हैं'
+              : 'In-app alerts active'}
           </span>
         </div>
+
+        {/* Pre-Permission Explanation Card (only after explicit tap on Enable reminders) */}
+        {notifUi.status === 'permission_required' && (
+          <div
+            data-testid="notification-permission-explanation"
+            className="rounded-xl border border-[#123524]/25 dark:border-[#9BB39E]/30 bg-[#EBF2EA] dark:bg-[#15241B] p-4 space-y-3"
+          >
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-[#123524] dark:text-[#F3EFE6]">
+                {isHi
+                  ? 'Plantify को सूचना अनुमति क्यों चाहिए?'
+                  : 'Why Plantify asks for notification permission'}
+              </p>
+              <p className="text-xs text-[#314237] dark:text-[#C8D4CC] leading-relaxed">
+                {isHi
+                  ? 'हम केवल आपके पौधों को पानी देने, खाद देने और अवकाश मोड केयरटेकर रिमाइंडर भेजते हैं। शांत समय (22:30–07:00) का हमेशा सम्मान किया जाता है।'
+                  : 'We only send helpful watering, fertilizing, plant care, and Holiday Mode caretaker reminders. Quiet hours (22:30–07:00) are always respected — zero spam.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="confirm-allow-notifications-btn"
+                disabled={notifBusy}
+                onClick={() => void handleConfirmEnableNotifications()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] disabled:opacity-60"
+              >
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{isHi ? 'सूचनाओं की अनुमति दें' : 'Allow notifications'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="cancel-allow-notifications-btn"
+                disabled={notifBusy}
+                onClick={() => setExplainingPermission(false)}
+                className="inline-flex items-center rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#111714] px-4 py-2 text-xs font-semibold text-[#526057] dark:text-[#B9C5BD] min-h-[48px]"
+              >
+                {isHi ? 'अभी नहीं' : 'Not now'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* iOS Safari Home Screen Installation Guide */}
+        {notifUi.status === 'install_required_ios' && (
+          <div
+            data-testid="ios-install-instructions"
+            className="rounded-xl border border-[#D4B483]/50 bg-[#FDF8EF] dark:bg-[#231D14] p-4 space-y-2.5 text-xs text-[#3D2E18] dark:text-[#F0DFC4]"
+          >
+            <p className="font-semibold">
+              {isHi
+                ? 'iPhone / iPad पर सूचनाएँ पाने के लिए होम स्क्रीन पर जोड़ें'
+                : 'Add Plantify to your Home Screen for iPhone & iPad alerts'}
+            </p>
+            <p className="leading-relaxed opacity-90">
+              {isHi
+                ? 'Apple iOS पर वेब पुश सूचनाएँ केवल होम स्क्रीन पर इंस्टॉल किए गए Safari वेब ऐप में काम करती हैं। सामान्य ब्राउज़र टैब या बैकग्राउंड टाइमर iOS पर गारंटीड अलर्ट नहीं भेज सकते।'
+                : 'iOS requires installing Plantify to your Home Screen before web push notifications can be enabled. Local browser timers in a tab cannot guarantee background notifications on iOS.'}
+            </p>
+            <ol className="space-y-1.5 pl-1 list-none">
+              <li className="flex items-center gap-2">
+                <Share className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {notifUi.platformInfo.isIOSSafari
+                    ? isHi
+                      ? '1. नीचे Safari टूलबार में Share (साझा करें) बटन टैप करें।'
+                      : '1. Tap the Share button in the Safari toolbar.'
+                    : isHi
+                    ? '1. इस लिंक को पहले Apple Safari में खोलें और Share बटन टैप करें।'
+                    : '1. Open Plantify in Apple Safari and tap the Share button.'}
+                </span>
+              </li>
+              <li className="flex items-center gap-2">
+                <PlusSquare className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isHi
+                    ? '2. नीचे स्क्रॉल करके "Add to Home Screen" चुनें और जोड़ें।'
+                    : '2. Scroll down and tap "Add to Home Screen".'}
+                </span>
+              </li>
+              <li className="flex items-center gap-2">
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isHi
+                    ? '3. होम स्क्रीन आइकन से Plantify खोलकर "रिमाइंडर चालू करें" दबाएँ।'
+                    : '3. Open Plantify from your Home Screen icon, then tap "Enable reminders".'}
+                </span>
+              </li>
+            </ol>
+          </div>
+        )}
+
+        {/* Blocked Permission Help + Recheck (No repeated auto-prompting) */}
+        {notifUi.status === 'blocked' && (
+          <div
+            data-testid="notification-blocked-guide"
+            className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-4 space-y-2.5 text-xs text-[#526057] dark:text-[#B9C5BD]"
+          >
+            <p className="font-semibold text-[#123524] dark:text-[#F3EFE6]">
+              {isHi
+                ? 'सूचना अनुमति ब्राउज़र सेटिंग में अवरुद्ध है'
+                : 'Notifications are blocked in your browser settings'}
+            </p>
+            <p className="leading-relaxed">
+              {notifUi.platformInfo.isIOS
+                ? isHi
+                  ? 'iPhone / iPad पर बदलने के लिए: Settings ऐप खोलें → Plantify (या Notifications) → Allow Notifications चालू करें, फिर नीचे पुनः जांचें दबाएँ।'
+                  : 'On iPhone/iPad: open Settings → Notifications → Plantify (or Safari Website Settings) → Allow Notifications, then tap Recheck below.'
+                : notifUi.platformInfo.isAndroid
+                ? isHi
+                  ? 'Android Chrome पर बदलने के लिए: एड्रेस बार के पास लॉक/सेटिंग आइकन टैप करें → Permissions → Notifications → Allow चुनें।'
+                  : 'On Android Chrome: tap the site settings/lock icon beside the address bar → Permissions → Notifications → Allow.'
+                : isHi
+                ? 'एड्रेस बार के पास साइट अनुमति (Lock/Tune) आइकन से Notifications को Allow करें।'
+                : 'Open the site permissions icon beside the address bar and set Notifications to Allow.'}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="recheck-notification-permission-btn"
+                disabled={notifBusy}
+                onClick={() => void handleRecheckBlockedPermission()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-4 py-2 text-xs font-semibold text-[#123524] dark:text-[#F3EFE6] min-h-[48px] disabled:opacity-60"
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>{isHi ? 'अनुमति पुनः जांचें' : 'Recheck permission'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Enabled State Hint (e.g. Android/iOS active SW vs closed-app VAPID push) */}
+        {notifUi.status === 'enabled' && !pushSubscribed && (
+          <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] leading-relaxed">
+            {vapidConfigured
+              ? isHi
+                ? 'फोन बंद या ऐप बंद होने पर भी रिमाइंडर पाने के लिए ऊपर "बैकग्राउंड पुश जोड़ें" टैप करें।'
+                : 'Tap "Connect background push" above to receive care alerts even when Plantify is closed.'
+              : isHi
+              ? 'ऐप खुला या सक्रिय होने पर सर्विस वर्कर रिमाइंडर चलेंगे; बंद-ऐप बैकग्राउंड पुश के लिए सर्वर VAPID कुंजियाँ आवश्यक हैं।'
+              : 'Service Worker alerts run when Plantify is active; server VAPID keys enable closed-app background push.'}
+          </p>
+        )}
+
+        {notifUi.status === 'unsupported' && (
+          <p className="text-xs text-[#526057] dark:text-[#B9C5BD] leading-relaxed">
+            {isHi
+              ? 'यह ब्राउज़र वेब नोटिफ़िकेशन समर्थित नहीं करता। आपके इन-ऐप नोटिफ़िकेशन सेंटर में सभी रिमाइंडर सक्रिय रहेंगे।'
+              : 'This browser does not support Web Push notifications. In-app alerts and your notification center remain active.'}
+          </p>
+        )}
 
         {notifFeedback && (
           <p role="status" className="text-xs font-medium text-[#123524] dark:text-[#A9CBB2]">
@@ -757,10 +1161,12 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
       </section>
 
       {showPrivacyNotice && (
-        <PrivacyNoticePage
-          language={language}
-          onClose={() => setShowPrivacyNotice(false)}
-        />
+        <Suspense fallback={null}>
+          <PrivacyNoticePage
+            language={language}
+            onClose={() => setShowPrivacyNotice(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

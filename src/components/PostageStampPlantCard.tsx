@@ -87,7 +87,7 @@ interface PostageStampPlantCardProps {
   onDragEndPlant?: () => void;
 }
 
-export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
+export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React.memo(({
   plant,
   rawRow,
   careProfile,
@@ -901,4 +901,5 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
       </MobileBottomSheet>
     </article>
   );
-};
+});
+PostageStampPlantCard.displayName = 'PostageStampPlantCard';

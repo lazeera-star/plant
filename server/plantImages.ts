@@ -1,4 +1,8 @@
+import { BoundedTtlCache } from './boundedCache.ts';
 import { sanitizeText } from './security.ts';
+import { CURATED_PLANT_IMAGES } from '../src/lib/curatedPlantImages.ts';
+
+export { CURATED_PLANT_IMAGES };
 
 export type ResolvedPlantImageSource =
   | 'user_photo'
@@ -18,52 +22,6 @@ export interface ResolvedPlantImage {
   cached?: boolean;
 }
 
-/**
- * Curated studio botanical photography bundled locally for top everyday houseplants & herbs.
- * Keys are lowercased common names, aliases, and scientific names.
- */
-export const CURATED_PLANT_IMAGES: Record<string, string> = {
-  // Monstera
-  'monstera deliciosa': '/src/assets/images/plant_monstera_deliciosa_1795509821621.jpg',
-  'monstera': '/src/assets/images/plant_monstera_deliciosa_1795509821621.jpg',
-  'swiss cheese plant': '/src/assets/images/plant_monstera_deliciosa_1795509821621.jpg',
-  // Peace Lily
-  'peace lily': '/src/assets/images/plant_peace_lily_1795509820178.jpg',
-  'spathiphyllum wallisii': '/src/assets/images/plant_peace_lily_1795509820178.jpg',
-  'spathiphyllum': '/src/assets/images/plant_peace_lily_1795509820178.jpg',
-  // Snake Plant
-  'snake plant': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  'mother in laws tongue': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  'dracaena trifasciata': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  'sansevieria trifasciata': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  // Tulsi / Holy Basil
-  'tulsi': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'holy basil': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'tulsi holy basil': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'ocimum tenuiflorum': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'ocimum sanctum': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  // Golden Pothos / Money Plant
-  'golden pothos': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'money plant': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'pothos': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'devils ivy': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'epipremnum aureum': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  // Aloe Vera
-  'aloe vera': '/src/assets/images/plant_aloe_vera_1797148754193.jpg',
-  'aloe barbadensis miller': '/src/assets/images/plant_aloe_vera_1797148754193.jpg',
-  'aloe barbadensis': '/src/assets/images/plant_aloe_vera_1797148754193.jpg',
-  // Areca Palm
-  'areca palm': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  'butterfly palm': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  'dypsis lutescens': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  'chrysalidocarpus lutescens': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  // Jade Plant
-  'jade plant': '/src/assets/images/plant_jade_plant_1797148754649.jpg',
-  'crassula ovata': '/src/assets/images/plant_jade_plant_1797148754649.jpg',
-  // ZZ Plant
-  'zz plant': '/src/assets/images/plant_zz_plant_1797148754388.jpg',
-  'zamioculcas zamiifolia': '/src/assets/images/plant_zz_plant_1797148754388.jpg',
-};
 
 const BLOCKED_IMAGE_FILENAME_PATTERNS = [
   /\.svg(\?|$)/i,
@@ -76,7 +34,10 @@ const BLOCKED_IMAGE_FILENAME_PATTERNS = [
 ];
 
 const SERVER_IMAGE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const resolvedImageCache = new Map<string, { value: ResolvedPlantImage; expiresAt: number }>();
+const resolvedImageCache = new BoundedTtlCache<string, ResolvedPlantImage>({
+  maxEntries: 400,
+  defaultTtlMs: SERVER_IMAGE_CACHE_TTL_MS,
+});
 const inflightLookups = new Map<string, Promise<ResolvedPlantImage>>();
 
 export function normalizePlantLookupKey(value: string): string {
@@ -610,8 +571,8 @@ export async function resolvePlantImageServer(params: {
 
   if (useSharedCache) {
     const hit = resolvedImageCache.get(cacheKey);
-    if (hit && hit.expiresAt > Date.now()) {
-      return { ...hit.value, cached: true };
+    if (hit) {
+      return { ...hit, cached: true };
     }
     const existingPromise = inflightLookups.get(cacheKey);
     if (existingPromise) {
@@ -673,14 +634,7 @@ export async function resolvePlantImageServer(params: {
 
   const promise = runLookup()
     .then((result) => {
-      if (resolvedImageCache.size > 400) {
-        const oldestKey = resolvedImageCache.keys().next().value;
-        if (oldestKey) resolvedImageCache.delete(oldestKey);
-      }
-      resolvedImageCache.set(cacheKey, {
-        value: result,
-        expiresAt: Date.now() + SERVER_IMAGE_CACHE_TTL_MS,
-      });
+      resolvedImageCache.set(cacheKey, result, SERVER_IMAGE_CACHE_TTL_MS);
       return result;
     })
     .finally(() => {

@@ -81,6 +81,45 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules')) {
+              if (
+                id.includes('/react/') ||
+                id.includes('/react-dom/') ||
+                id.includes('/scheduler/')
+              ) {
+                return 'react-vendor';
+              }
+              if (id.includes('/@supabase/')) {
+                return 'supabase-vendor';
+              }
+              if (id.includes('/motion/') || id.includes('/framer-motion/')) {
+                return 'motion-vendor';
+              }
+              if (id.includes('/i18next/') || id.includes('/react-i18next/')) {
+                return 'i18n-vendor';
+              }
+              if (id.includes('/lucide-react/')) {
+                return 'icons-vendor';
+              }
+              if (id.includes('/dexie/')) {
+                return 'offline-vendor';
+              }
+            }
+            if (
+              id.includes('src/data/catalogImageBackfill.json') ||
+              id.includes('src/data/plantsCatalogSeed.ts')
+            ) {
+              return 'catalog-data';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio preview (WebSocket proxy disallows HMR sockets).
       hmr: process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true',

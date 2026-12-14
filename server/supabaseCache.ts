@@ -1,3 +1,4 @@
+import { BoundedTtlCache } from './boundedCache.ts';
 import { sanitizeText } from './security.ts';
 import { CURATED_PLANT_IMAGES, isUsableUserPhotoUrl, resolvePlantImageServer } from './plantImages.ts';
 
@@ -335,9 +336,15 @@ export interface PlantCatalogRow {
   indoor_outdoor?: string;
 }
 
+function sanitizePostgrestOrValue(raw: string): string {
+  // Strip PostgREST logical-operator delimiters so user input cannot alter filter grammar
+  return raw.replace(/[,()"'\\*]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 /**
  * Looks up a matching row in Supabase `public.plant_catalog` (if that table exists)
- * using the caller's Bearer token + anon key (strictly RLS-scoped, no service role key).
+ * in ONE combined PostgREST `or=(...)` round-trip using the caller's Bearer token + anon key.
+ * Priority when multiple rows match: exact `id` > `scientific_name` > `common_name`.
  */
 export async function lookupPlantCatalogRow(params: {
   plantId?: string;
@@ -350,26 +357,35 @@ export async function lookupPlantCatalogRow(params: {
     return null;
   }
 
-  const cleanId = sanitizeText(params.plantId || '', 120).trim();
-  const cleanName = sanitizeText(params.commonName || '', 120).trim();
-  const cleanSci = sanitizeText(params.scientificName || '', 140).trim();
+  const cleanId = sanitizePostgrestOrValue(sanitizeText(params.plantId || '', 120));
+  const cleanName = sanitizePostgrestOrValue(sanitizeText(params.commonName || '', 120));
+  const rawSci = sanitizeText(params.scientificName || '', 140).trim();
+  const cleanSci =
+    rawSci && rawSci !== 'Species to confirm' && rawSci !== 'Species undetermined'
+      ? sanitizePostgrestOrValue(rawSci)
+      : '';
 
-  const filters: string[] = [];
+  const clauses: string[] = [];
   if (cleanId) {
-    filters.push(`id=eq.${encodeURIComponent(cleanId)}&limit=1`);
+    clauses.push(`id.eq.${cleanId}`);
   }
-  if (cleanSci && cleanSci !== 'Species to confirm' && cleanSci !== 'Species undetermined') {
-    filters.push(`scientific_name=ilike.*${encodeURIComponent(cleanSci)}*&limit=1`);
+  if (cleanSci) {
+    clauses.push(`scientific_name.ilike.*${cleanSci}*`);
   }
   if (cleanName) {
-    filters.push(`common_name=ilike.*${encodeURIComponent(cleanName)}*&limit=1`);
+    clauses.push(`common_name.ilike.*${cleanName}*`);
+  }
+  if (clauses.length === 0) {
+    return null;
   }
 
-  for (const filter of filters) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2500);
-      const resp = await fetch(`${creds.url}/rest/v1/plant_catalog?select=*&${filter}`, {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const orExpr = encodeURIComponent(`(${clauses.join(',')})`);
+    const resp = await fetch(
+      `${creds.url}/rest/v1/plant_catalog?select=*&or=${orExpr}&limit=5`,
+      {
         method: 'GET',
         headers: {
           apikey: creds.anonKey,
@@ -377,28 +393,48 @@ export async function lookupPlantCatalogRow(params: {
           Accept: 'application/json',
         },
         signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (!resp.ok) {
-        // Table may not exist (404) or columns may differ (400); bail cleanly.
-        if (resp.status === 404) return null;
-        continue;
-      }
-      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-      if (!contentType.includes('application/json')) continue;
-      const rows = (await resp.json()) as PlantCatalogRow[];
-      if (Array.isArray(rows) && rows.length > 0 && rows[0]) {
-        return rows[0];
-      }
-    } catch {
+      },
+    );
+    if (!resp.ok) {
       return null;
     }
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) return null;
+    const rows = (await resp.json()) as PlantCatalogRow[];
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return null;
+    }
+
+    // Preserve deterministic match priority: exact id -> scientific_name -> common_name
+    const lowerId = cleanId.toLowerCase();
+    const lowerSci = cleanSci.toLowerCase();
+    const lowerName = cleanName.toLowerCase();
+
+    if (lowerId) {
+      const idHit = rows.find((r) => String(r?.id || '').toLowerCase() === lowerId);
+      if (idHit) return idHit;
+    }
+    if (lowerSci) {
+      const sciHit = rows.find((r) => String(r?.scientific_name || '').toLowerCase().includes(lowerSci));
+      if (sciHit) return sciHit;
+    }
+    if (lowerName) {
+      const nameHit = rows.find((r) => String(r?.common_name || '').toLowerCase().includes(lowerName));
+      if (nameHit) return nameHit;
+    }
+    return rows[0] ?? null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
-  return null;
 }
 
 const CARE_GUIDE_MEMORY_TTL_MS = 6 * 60 * 60 * 1000;
-const careGuideMemoryCache = new Map<string, { guide: CachedCareGuideRecord; expiresAt: number }>();
+const careGuideMemoryCache = new BoundedTtlCache<string, CachedCareGuideRecord>({
+  maxEntries: 500,
+  defaultTtlMs: CARE_GUIDE_MEMORY_TTL_MS,
+});
 
 export function clearCareGuideMemoryCache(): void {
   careGuideMemoryCache.clear();
@@ -438,9 +474,9 @@ export async function lookupCachedCareGuide(params: {
   for (const key of candidateKeys) {
     const memKey = `${scopePrefix}${params.language}:${key}`;
     const memHit = careGuideMemoryCache.get(memKey);
-    if (memHit && memHit.expiresAt > Date.now()) {
+    if (memHit) {
       return {
-        ...memHit.guide,
+        ...memHit,
         cached: true,
         dataSourceTier: 'supabase_cache',
         sourceBadge:
@@ -486,10 +522,11 @@ export async function lookupCachedCareGuide(params: {
       sourceBadge:
         params.language === 'hi' ? 'Supabase कैश से लोड' : 'Cached in Supabase',
     };
-    careGuideMemoryCache.set(`${scopePrefix}${params.language}:${plantKey}`, {
+    careGuideMemoryCache.set(
+      `${scopePrefix}${params.language}:${plantKey}`,
       guide,
-      expiresAt: Date.now() + CARE_GUIDE_MEMORY_TTL_MS,
-    });
+      CARE_GUIDE_MEMORY_TTL_MS,
+    );
     return guide;
   } catch {
     return null;
@@ -517,10 +554,11 @@ export async function saveCachedCareGuide(params: {
   );
 
   for (const key of keysToStore) {
-    careGuideMemoryCache.set(`${scopePrefix}${params.guide.language}:${key}`, {
-      guide: params.guide,
-      expiresAt: Date.now() + CARE_GUIDE_MEMORY_TTL_MS,
-    });
+    careGuideMemoryCache.set(
+      `${scopePrefix}${params.guide.language}:${key}`,
+      params.guide,
+      CARE_GUIDE_MEMORY_TTL_MS,
+    );
   }
 
   const creds = getSupabaseServerCreds();

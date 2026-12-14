@@ -1,4 +1,5 @@
 import type { DailyWeatherForecast, WeatherCacheEntry } from '../src/types.ts';
+import { BoundedTtlCache } from './boundedCache.ts';
 import { sanitizeText } from './security.ts';
 
 const ALLOWED_OPEN_METEO_HOSTS = new Set([
@@ -97,7 +98,14 @@ export async function geocodeCityOpenMeteo(cityQuery: string): Promise<{
 
 export type WeatherPayload = Omit<WeatherCacheEntry, 'ownerId' | 'updatedAt'>;
 
-const serverWeatherCache = new Map<string, { payload: WeatherPayload; expiresMs: number }>();
+const serverWeatherCache = new BoundedTtlCache<string, WeatherPayload>({
+  maxEntries: 250,
+  defaultTtlMs: WEATHER_CACHE_TTL_MS,
+});
+
+export function clearServerWeatherCacheForTests(): void {
+  serverWeatherCache.clear();
+}
 
 export async function fetchOpenMeteoForecast(params: {
   lat?: number;
@@ -135,11 +143,11 @@ export async function fetchOpenMeteoForecast(params: {
 
   const cacheKey = `${latitude!.toFixed(2)},${longitude!.toFixed(2)}:${resolvedTz}`;
   const nowMs = Date.now();
-  const cached = serverWeatherCache.get(cacheKey);
-  if (!params.forceRefresh && cached && cached.expiresMs > nowMs) {
+  const cached = serverWeatherCache.get(cacheKey, nowMs);
+  if (!params.forceRefresh && cached) {
     return {
-      ...cached.payload,
-      locationLabel: locationLabel || cached.payload.locationLabel,
+      ...cached,
+      locationLabel: locationLabel || cached.locationLabel,
     };
   }
 
@@ -257,14 +265,7 @@ export async function fetchOpenMeteoForecast(params: {
     expiresAt,
   };
 
-  if (serverWeatherCache.size >= 250) {
-    const firstKey = serverWeatherCache.keys().next().value;
-    if (firstKey) serverWeatherCache.delete(firstKey);
-  }
-  serverWeatherCache.set(cacheKey, {
-    payload,
-    expiresMs: nowMs + WEATHER_CACHE_TTL_MS,
-  });
+  serverWeatherCache.set(cacheKey, payload, WEATHER_CACHE_TTL_MS, nowMs);
 
   return payload;
 }

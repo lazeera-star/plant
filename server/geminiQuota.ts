@@ -19,8 +19,27 @@ const runtimeConfig: GeminiQuotaConfig = {
 };
 
 // In-memory global daily cap + per-user fallback when Supabase RPC is unavailable (e.g. tests or pre-migration)
+const MAX_FALLBACK_USER_COUNTERS = 2_000;
 let globalDailyCounter = { day: '', count: 0 };
 const userDailyFallbackCounters = new Map<string, number>();
+
+function setBoundedUserFallbackCounter(key: string, value: number, dayKey: string): void {
+  if (userDailyFallbackCounters.has(key)) {
+    userDailyFallbackCounters.delete(key);
+  } else if (userDailyFallbackCounters.size >= MAX_FALLBACK_USER_COUNTERS) {
+    for (const k of Array.from(userDailyFallbackCounters.keys())) {
+      if (!k.startsWith(`${dayKey}:`)) {
+        userDailyFallbackCounters.delete(k);
+      }
+    }
+    while (userDailyFallbackCounters.size >= MAX_FALLBACK_USER_COUNTERS) {
+      const oldest = userDailyFallbackCounters.keys().next().value;
+      if (oldest === undefined) break;
+      userDailyFallbackCounters.delete(oldest);
+    }
+  }
+  userDailyFallbackCounters.set(key, value);
+}
 
 export function configureGeminiQuotaForTests(overrides?: Partial<GeminiQuotaConfig>): void {
   runtimeConfig.userDailyLimit = overrides?.userDailyLimit ?? DEFAULT_USER_DAILY_GEMINI_LIMIT;
@@ -71,9 +90,11 @@ interface SupabaseQuotaRpcRow {
   reset_at?: string;
 }
 
-async function trySupabaseAtomicIncrement(params: {
+async function trySupabaseAtomicQuotaRpc(params: {
+  rpcName: 'consume_gemini_daily_quota' | 'consume_gemini_global_daily_quota';
   authHeader?: string;
-  userDailyLimit: number;
+  body: Record<string, number>;
+  fallbackLimit: number;
 }): Promise<{ allowed: boolean; currentCount: number; limit: number; retryAfterSeconds?: number } | null> {
   const cfg = getSupabaseRestConfig();
   if (!cfg || !params.authHeader) return null;
@@ -81,7 +102,7 @@ async function trySupabaseAtomicIncrement(params: {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3500);
   try {
-    const resp = await runtimeConfig.fetcher(`${cfg.url}/rest/v1/rpc/consume_gemini_daily_quota`, {
+    const resp = await runtimeConfig.fetcher(`${cfg.url}/rest/v1/rpc/${params.rpcName}`, {
       method: 'POST',
       headers: {
         apikey: cfg.anonKey,
@@ -89,7 +110,7 @@ async function trySupabaseAtomicIncrement(params: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ p_daily_limit: params.userDailyLimit }),
+      body: JSON.stringify(params.body),
       signal: controller.signal,
     });
 
@@ -114,7 +135,7 @@ async function trySupabaseAtomicIncrement(params: {
     return {
       allowed: row.allowed,
       currentCount: Number(row.current_count) || 0,
-      limit: Number(row.daily_limit) || params.userDailyLimit,
+      limit: Number(row.daily_limit) || params.fallbackLimit,
       retryAfterSeconds,
     };
   } catch {
@@ -135,7 +156,6 @@ export async function consumeGeminiDailyQuota(params: {
   // Roll over global daily counter on UTC day change
   if (globalDailyCounter.day !== dayKey) {
     globalDailyCounter = { day: dayKey, count: 0 };
-    // Prune stale fallback user buckets from previous days
     for (const k of Array.from(userDailyFallbackCounters.keys())) {
       if (!k.startsWith(`${dayKey}:`)) {
         userDailyFallbackCounters.delete(k);
@@ -143,7 +163,7 @@ export async function consumeGeminiDailyQuota(params: {
     }
   }
 
-  // 1. Check global daily cap before burning user quota
+  // 1. Check in-memory global daily cap fast-path before burning user quota
   if (globalDailyCounter.count >= runtimeConfig.globalDailyLimit) {
     return {
       allowed: false,
@@ -158,15 +178,17 @@ export async function consumeGeminiDailyQuota(params: {
   }
 
   // 2. Atomically increment per-user daily quota in Supabase (table with RLS + atomic RPC)
-  const rpcResult = await trySupabaseAtomicIncrement({
+  const rpcResult = await trySupabaseAtomicQuotaRpc({
+    rpcName: 'consume_gemini_daily_quota',
     authHeader: params.authHeader,
-    userDailyLimit: runtimeConfig.userDailyLimit,
+    body: { p_daily_limit: runtimeConfig.userDailyLimit },
+    fallbackLimit: runtimeConfig.userDailyLimit,
   });
 
   const fallbackKey = `${dayKey}:${params.userId}`;
 
   if (rpcResult) {
-    userDailyFallbackCounters.set(fallbackKey, rpcResult.currentCount);
+    setBoundedUserFallbackCounter(fallbackKey, rpcResult.currentCount, dayKey);
     if (!rpcResult.allowed) {
       return {
         allowed: false,
@@ -179,7 +201,31 @@ export async function consumeGeminiDailyQuota(params: {
       };
     }
 
-    globalDailyCounter.count += 1;
+    // 2b. Optional persistent global daily cap via Supabase RPC (survives restarts & multi-instance)
+    const globalRpcResult = await trySupabaseAtomicQuotaRpc({
+      rpcName: 'consume_gemini_global_daily_quota',
+      authHeader: params.authHeader,
+      body: { p_global_limit: runtimeConfig.globalDailyLimit },
+      fallbackLimit: runtimeConfig.globalDailyLimit,
+    });
+    if (globalRpcResult) {
+      globalDailyCounter.count = Math.max(globalDailyCounter.count, globalRpcResult.currentCount);
+      if (!globalRpcResult.allowed) {
+        return {
+          allowed: false,
+          scope: 'global_daily',
+          currentCount: globalRpcResult.currentCount,
+          limit: globalRpcResult.limit,
+          retryAfterSeconds: globalRpcResult.retryAfterSeconds ?? defaultRetryAfter,
+          source: 'global_cap',
+          message:
+            'Daily AI capacity has been reached for today. Please try again tomorrow after midnight UTC.',
+        };
+      }
+    } else {
+      globalDailyCounter.count += 1;
+    }
+
     return {
       allowed: true,
       scope: 'ok',
@@ -205,7 +251,7 @@ export async function consumeGeminiDailyQuota(params: {
   }
 
   const nextCount = current + 1;
-  userDailyFallbackCounters.set(fallbackKey, nextCount);
+  setBoundedUserFallbackCounter(fallbackKey, nextCount, dayKey);
   globalDailyCounter.count += 1;
 
   return {

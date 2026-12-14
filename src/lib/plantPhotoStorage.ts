@@ -47,8 +47,28 @@ interface SignedCacheEntry {
 }
 
 // Signed URLs are strictly kept in memory only (never persisted to localStorage)
+const MAX_SIGNED_URL_CACHE_ENTRIES = 500;
 const signedUrlMemoryCache = new Map<string, SignedCacheEntry>();
 const inflightSignRequests = new Map<string, Promise<string>>();
+
+function setSignedUrlCacheEntry(cacheKey: string, signedUrl: string, expiresAtMs: number): void {
+  if (signedUrlMemoryCache.has(cacheKey)) {
+    signedUrlMemoryCache.delete(cacheKey);
+  } else if (signedUrlMemoryCache.size >= MAX_SIGNED_URL_CACHE_ENTRIES) {
+    const now = Date.now();
+    for (const [k, entry] of signedUrlMemoryCache.entries()) {
+      if (entry.expiresAtMs <= now) {
+        signedUrlMemoryCache.delete(k);
+      }
+    }
+    while (signedUrlMemoryCache.size >= MAX_SIGNED_URL_CACHE_ENTRIES) {
+      const oldest = signedUrlMemoryCache.keys().next().value;
+      if (oldest === undefined) break;
+      signedUrlMemoryCache.delete(oldest);
+    }
+  }
+  signedUrlMemoryCache.set(cacheKey, { signedUrl, expiresAtMs });
+}
 
 export function isBase64ImageDataUrl(value?: string | null): boolean {
   if (!value || typeof value !== 'string') return false;
@@ -179,6 +199,13 @@ export interface StorageClientLike {
         path: string,
         expiresIn: number,
       ) => Promise<{ data: { signedUrl: string } | null; error: { message: string } | null }>;
+      createSignedUrls?: (
+        paths: string[],
+        expiresIn: number,
+      ) => Promise<{
+        data: Array<{ path?: string | null; signedUrl?: string | null; error?: string | null }> | null;
+        error: { message: string } | null;
+      }>;
     };
   };
 }
@@ -267,11 +294,8 @@ export async function getSignedPlantPhotoUrl(
       const { data, error } = await activeClient.storage
         .from(PLANT_PHOTOS_BUCKET)
         .createSignedUrl(normalized, SIGNED_URL_TTL_SECONDS);
-      if (!error && data?.signedUrl) {
-        signedUrlMemoryCache.set(cacheKey, {
-          signedUrl: data.signedUrl,
-          expiresAtMs: Date.now() + SIGNED_URL_CACHE_MS,
-        });
+        if (!error && data?.signedUrl) {
+        setSignedUrlCacheEntry(cacheKey, data.signedUrl, Date.now() + SIGNED_URL_CACHE_MS);
         return data.signedUrl;
       }
     }
@@ -305,10 +329,7 @@ export async function getSignedPlantPhotoUrl(
       throw new Error(body?.error?.message || GENERIC_RETRY_ERROR_TEXT);
     }
 
-    signedUrlMemoryCache.set(cacheKey, {
-      signedUrl: body.data.signedUrl,
-      expiresAtMs: Date.now() + SIGNED_URL_CACHE_MS,
-    });
+    setSignedUrlCacheEntry(cacheKey, body.data.signedUrl, Date.now() + SIGNED_URL_CACHE_MS);
     return body.data.signedUrl;
   })().finally(() => {
     inflightSignRequests.delete(cacheKey);
@@ -316,6 +337,115 @@ export async function getSignedPlantPhotoUrl(
 
   inflightSignRequests.set(cacheKey, task);
   return task;
+}
+
+/**
+ * Batch-signs all uncached private plant photo paths owned by `userId` in ONE network request
+ * and warms `signedUrlMemoryCache` so `PlantImage` cards render without N+1 signing calls.
+ */
+export async function prefetchSignedPlantPhotoUrls(
+  rawPaths: Array<string | null | undefined>,
+  options?: {
+    userId?: string;
+    client?: StorageClientLike;
+    fetcher?: typeof fetch;
+  },
+): Promise<Record<string, string>> {
+  const activeClient = (options?.client ?? supabase) as StorageClientLike | null;
+  let activeUserId = options?.userId?.trim() || '';
+  if (!activeUserId && activeClient) {
+    try {
+      const { data } = await activeClient.auth.getUser();
+      activeUserId = data.user?.id || '';
+    } catch {
+      activeUserId = '';
+    }
+  }
+  if (!activeUserId) return {};
+
+  const now = Date.now();
+  const result: Record<string, string> = {};
+  const missing: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of rawPaths) {
+    const normalized = normalizePrivateStoragePath(raw);
+    if (!normalized || seen.has(normalized)) continue;
+    if (!isStoragePathOwnedBy(normalized, activeUserId)) continue;
+    seen.add(normalized);
+
+    const cacheKey = `${activeUserId}:${normalized}`;
+    const cached = signedUrlMemoryCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > now) {
+      result[normalized] = cached.signedUrl;
+      continue;
+    }
+    if (!inflightSignRequests.has(cacheKey)) {
+      missing.push(normalized);
+    }
+  }
+
+  if (missing.length === 0) return result;
+
+  const batchPaths = missing.slice(0, 100);
+  const expiresAtMs = Date.now() + SIGNED_URL_CACHE_MS;
+
+  // Prefer direct Supabase batch createSignedUrls when available on client
+  const bucketApi = activeClient?.storage.from(PLANT_PHOTOS_BUCKET);
+  if (bucketApi && typeof bucketApi.createSignedUrls === 'function') {
+    try {
+      const { data, error } = await bucketApi.createSignedUrls(batchPaths, SIGNED_URL_TTL_SECONDS);
+      if (!error && Array.isArray(data)) {
+        for (let i = 0; i < data.length; i += 1) {
+          const entry = data[i];
+          const itemPath = normalizePrivateStoragePath(entry?.path) || batchPaths[i];
+          const signedUrl = entry?.signedUrl || '';
+          if (itemPath && signedUrl && isStoragePathOwnedBy(itemPath, activeUserId)) {
+            setSignedUrlCacheEntry(`${activeUserId}:${itemPath}`, signedUrl, expiresAtMs);
+            result[itemPath] = signedUrl;
+          }
+        }
+        return result;
+      }
+    } catch {
+      // Fall through to server batch signing endpoint
+    }
+  }
+
+  try {
+    const doFetch = options?.fetcher ?? fetch;
+    const authHeaders = await getSupabaseAuthHeaders();
+    if (!authHeaders.Authorization) return result;
+
+    const resp = await doFetch('/api/storage/signed-urls', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: authHeaders.Authorization,
+      },
+      body: JSON.stringify({ paths: batchPaths }),
+    });
+    if (!resp.ok || !isJsonResponse(resp)) return result;
+
+    const body = (await resp.json().catch(() => null)) as
+      | { ok?: boolean; data?: { signedUrls?: Record<string, string> } }
+      | null;
+    const signedUrls = body?.ok ? body.data?.signedUrls : undefined;
+    if (signedUrls && typeof signedUrls === 'object') {
+      for (const [p, signedUrl] of Object.entries(signedUrls)) {
+        const normalized = normalizePrivateStoragePath(p);
+        if (normalized && typeof signedUrl === 'string' && signedUrl && isStoragePathOwnedBy(normalized, activeUserId)) {
+          setSignedUrlCacheEntry(`${activeUserId}:${normalized}`, signedUrl, expiresAtMs);
+          result[normalized] = signedUrl;
+        }
+      }
+    }
+  } catch {
+    // Non-blocking: individual PlantImage cards will still fall back cleanly
+  }
+
+  return result;
 }
 
 export interface LegacyBase64MigrationSummary {

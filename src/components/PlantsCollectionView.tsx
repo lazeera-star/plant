@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Check, Droplets, Loader2, Plus, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
@@ -20,8 +20,12 @@ import { play } from '../lib/sound';
 import { fetchAiPlantCareGuideApi } from '../services/plantApiService';
 import type { LocalPlantExtras, PlantImageCacheMeta } from '../hooks/useSupabasePlantify';
 import { AiCareGuideCard } from './AiCareGuideCard';
-import { PlantCatalogBrowser, type CatalogBatchSelection } from './PlantCatalogBrowser';
+import type { CatalogBatchSelection } from './PlantCatalogBrowser';
 import { PostageStampPlantCard } from './PostageStampPlantCard';
+
+const PlantCatalogBrowser = lazy(() =>
+  import('./PlantCatalogBrowser').then((m) => ({ default: m.PlantCatalogBrowser })),
+);
 import type { StampFrameId } from '../lib/gameEngine';
 import type {
   CareTask,
@@ -326,23 +330,32 @@ export const PlantsCollectionView: React.FC<PlantsCollectionViewProps> = ({
 
   if (catalogOpen) {
     return (
-      <PlantCatalogBrowser
-        language={language}
-        catalogItems={catalogItems}
-        liveSearchBusy={liveSearchBusy}
-        liveSearchError={liveSearchError}
-        onClearSearchError={onClearSearchError}
-        onSearchCatalog={onSearchCatalog}
-        onAutoFillCareGuide={onAutoFillCareGuide}
-        onAddMultiplePlants={onAddMultiplePlants}
-        onDone={(createdIds) => {
-          onCloseCatalog();
-          if (createdIds && createdIds.length === 1) {
-            onSelectPlant(createdIds[0]);
-          }
-        }}
-        onBack={onCloseCatalog}
-      />
+      <Suspense
+        fallback={
+          <div className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-10 flex items-center justify-center gap-2.5 text-sm text-[#526057] dark:text-[#B9C5BD]">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>{isHi ? 'कैटलॉग लोड हो रहा है...' : 'Loading plant catalog...'}</span>
+          </div>
+        }
+      >
+        <PlantCatalogBrowser
+          language={language}
+          catalogItems={catalogItems}
+          liveSearchBusy={liveSearchBusy}
+          liveSearchError={liveSearchError}
+          onClearSearchError={onClearSearchError}
+          onSearchCatalog={onSearchCatalog}
+          onAutoFillCareGuide={onAutoFillCareGuide}
+          onAddMultiplePlants={onAddMultiplePlants}
+          onDone={(createdIds) => {
+            onCloseCatalog();
+            if (createdIds && createdIds.length === 1) {
+              onSelectPlant(createdIds[0]);
+            }
+          }}
+          onBack={onCloseCatalog}
+        />
+      </Suspense>
     );
   }
 

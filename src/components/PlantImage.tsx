@@ -181,7 +181,7 @@ export function BotanicalFallbackIllustration({
  *   3. Curated / Wikipedia / Wikimedia Commons lookup by scientific name (then common name)
  *   4. Neutral botanical SVG illustration
  */
-export const PlantImage: React.FC<PlantImageProps> = ({
+export const PlantImage: React.FC<PlantImageProps> = React.memo(({
   commonName,
   scientificName,
   userPhotoUrl,
@@ -525,4 +525,5 @@ export const PlantImage: React.FC<PlantImageProps> = ({
       )}
     </div>
   );
-};
+});
+PlantImage.displayName = 'PlantImage';

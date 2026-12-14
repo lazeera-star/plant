@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
+import { BoundedTtlCache } from './boundedCache.ts';
 import { BetaInviteError, checkUserBetaAuthorization } from './invites.ts';
 
 export interface AuthenticatedUser {
@@ -33,7 +34,10 @@ export class AuthServiceError extends Error {
 }
 
 export const AUTH_VERIFY_TIMEOUT_MS = 5000;
+const TOKEN_CACHE_TTL_MS = 30_000;
 const BETA_AUTH_CACHE_TTL_MS = 5 * 60_000;
+const REVOCATION_CACHE_TTL_MS = 24 * 60 * 60_000;
+const MAX_AUTH_CACHE_ENTRIES = 2_000;
 
 const BETA_ONBOARDING_ALLOWED_PATHS = new Set([
   '/api/auth/beta-status',
@@ -43,9 +47,18 @@ const BETA_ONBOARDING_ALLOWED_PATHS = new Set([
   '/api/account/delete',
 ]);
 
-const revokedBeforeByUid = new Map<string, number>();
-const supabaseTokenCache = new Map<string, { user: AuthenticatedUser; expiresAtMs: number }>();
-const betaAuthorizedByUid = new Map<string, number>();
+const revokedBeforeByUid = new BoundedTtlCache<string, number>({
+  maxEntries: MAX_AUTH_CACHE_ENTRIES,
+  defaultTtlMs: REVOCATION_CACHE_TTL_MS,
+});
+const supabaseTokenCache = new BoundedTtlCache<string, AuthenticatedUser>({
+  maxEntries: MAX_AUTH_CACHE_ENTRIES,
+  defaultTtlMs: TOKEN_CACHE_TTL_MS,
+});
+const betaAuthorizedByUid = new BoundedTtlCache<string, boolean>({
+  maxEntries: MAX_AUTH_CACHE_ENTRIES,
+  defaultTtlMs: BETA_AUTH_CACHE_TTL_MS,
+});
 
 function getSupabaseServerConfig(): { url: string; anonKey: string } | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
@@ -71,7 +84,7 @@ function parseJwtIat(token: string): number {
 
 export function markUserBetaAuthorized(uid: string): void {
   if (!uid) return;
-  betaAuthorizedByUid.set(uid, Date.now() + BETA_AUTH_CACHE_TTL_MS);
+  betaAuthorizedByUid.set(uid, true, BETA_AUTH_CACHE_TTL_MS);
 }
 
 export function clearUserBetaAuthorized(uid: string): void {
@@ -79,13 +92,7 @@ export function clearUserBetaAuthorized(uid: string): void {
 }
 
 export function isUserBetaAuthorizedCached(uid: string): boolean {
-  const expiresAt = betaAuthorizedByUid.get(uid);
-  if (!expiresAt) return false;
-  if (expiresAt <= Date.now()) {
-    betaAuthorizedByUid.delete(uid);
-    return false;
-  }
-  return true;
+  return betaAuthorizedByUid.get(uid) === true;
 }
 
 export async function verifySupabaseBearerToken(
@@ -97,8 +104,8 @@ export async function verifySupabaseBearerToken(
 
   const cacheKey = crypto.createHash('sha256').update(token).digest('hex');
   const cached = supabaseTokenCache.get(cacheKey);
-  if (cached && cached.expiresAtMs > Date.now()) {
-    return cached.user;
+  if (cached) {
+    return cached;
   }
 
   const controller = new AbortController();
@@ -211,10 +218,7 @@ export async function verifySupabaseBearerToken(
     ...(displayName ? { displayName } : {}),
   };
 
-  supabaseTokenCache.set(cacheKey, {
-    user,
-    expiresAtMs: Date.now() + 30_000,
-  });
+  supabaseTokenCache.set(cacheKey, user, TOKEN_CACHE_TTL_MS);
   return user;
 }
 
@@ -226,13 +230,9 @@ export function clearAuthTokenCacheForTests(): void {
 
 export function revokeSessionsForUid(uid: string): number {
   const cutoffSeconds = Math.floor(Date.now() / 1000);
-  revokedBeforeByUid.set(uid, cutoffSeconds);
+  revokedBeforeByUid.set(uid, cutoffSeconds, REVOCATION_CACHE_TTL_MS);
   betaAuthorizedByUid.delete(uid);
-  for (const [key, entry] of supabaseTokenCache.entries()) {
-    if (entry.user.uid === uid) {
-      supabaseTokenCache.delete(key);
-    }
-  }
+  supabaseTokenCache.deleteWhere((user) => user.uid === uid);
   return cutoffSeconds;
 }
 

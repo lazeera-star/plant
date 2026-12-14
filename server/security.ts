@@ -1,4 +1,6 @@
+import net from 'node:net';
 import type { Request, Response, NextFunction } from 'express';
+import { isBlockedLocalHostname, isPrivateOrReservedIp } from './imageProxy.ts';
 
 export function sanitizeText(value: unknown, maxLen = 500): string {
   if (typeof value !== 'string') return '';
@@ -95,24 +97,28 @@ export function isValidImageUpload(mimeType: unknown, base64Data: unknown): bool
 }
 
 export function isSafePublicHttpUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
   try {
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '0.0.0.0' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal')
-    ) {
-      return false;
+    if (parsed.username || parsed.password) return false;
+
+    const rawHost = parsed.hostname.toLowerCase();
+    const unbracketed =
+      rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+    if (!unbracketed) return false;
+
+    if (net.isIP(unbracketed) !== 0) {
+      return !isPrivateOrReservedIp(unbracketed);
     }
+
+    if (isBlockedLocalHostname(unbracketed)) return false;
+
+    // Block single-label internal hostnames and bare numeric/hex IP encodings
+    if (!unbracketed.includes('.')) return false;
+    if (/^(?:0x[0-9a-f]+|\d+)$/i.test(unbracketed)) return false;
     return true;
   } catch {
     return false;
@@ -121,12 +127,34 @@ export function isSafePublicHttpUrl(rawUrl: string): boolean {
 
 interface RateBucket {
   timestamps: number[];
+  windowMs: number;
+  lastSeenMs: number;
 }
 
+const MAX_RATE_BUCKETS = 10_000;
+const RATE_BUCKET_PRUNE_INTERVAL_MS = 60_000;
 const rateBuckets = new Map<string, RateBucket>();
+let lastRateBucketPruneMs = 0;
 
 export function resetRateLimitersForTests(): void {
   rateBuckets.clear();
+  lastRateBucketPruneMs = 0;
+}
+
+export function getRateLimiterBucketCount(): number {
+  return rateBuckets.size;
+}
+
+export function pruneExpiredRateBuckets(now = Date.now()): number {
+  lastRateBucketPruneMs = now;
+  let removed = 0;
+  for (const [key, bucket] of rateBuckets.entries()) {
+    if (now - bucket.lastSeenMs >= bucket.windowMs) {
+      rateBuckets.delete(key);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 function consumeSlidingWindowBucket(
@@ -135,8 +163,30 @@ function consumeSlidingWindowBucket(
   windowMs: number,
 ): { allowed: boolean; retryAfterSeconds: number } {
   const now = Date.now();
-  const bucket = rateBuckets.get(key) || { timestamps: [] };
+  if (
+    rateBuckets.size >= MAX_RATE_BUCKETS ||
+    now - lastRateBucketPruneMs >= RATE_BUCKET_PRUNE_INTERVAL_MS
+  ) {
+    pruneExpiredRateBuckets(now);
+  }
+
+  const existing = rateBuckets.get(key);
+  if (!existing && rateBuckets.size >= MAX_RATE_BUCKETS) {
+    // Evict oldest bucket to keep memory strictly bounded
+    const oldestKey = rateBuckets.keys().next().value;
+    if (oldestKey !== undefined) {
+      rateBuckets.delete(oldestKey);
+    }
+  }
+
+  const bucket: RateBucket = existing || { timestamps: [], windowMs, lastSeenMs: now };
+  bucket.windowMs = Math.max(bucket.windowMs, windowMs);
+  bucket.lastSeenMs = now;
   bucket.timestamps = bucket.timestamps.filter((t) => now - t < windowMs);
+
+  // Refresh insertion order for LRU eviction
+  rateBuckets.delete(key);
+
   if (bucket.timestamps.length >= maxRequests) {
     const retrySec = Math.max(1, Math.ceil((windowMs - (now - bucket.timestamps[0])) / 1000));
     rateBuckets.set(key, bucket);
@@ -250,7 +300,7 @@ export function buildContentSecurityPolicy(): string {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'self' https://aistudio.google.com",
+    isProd ? "frame-ancestors 'self'" : "frame-ancestors 'self' https://aistudio.google.com",
   ];
 
   if (isProd) {

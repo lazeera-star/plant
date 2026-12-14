@@ -29,6 +29,7 @@ import {
   getUserLatestReplannedResult,
   registerUserPlanningSnapshot,
   startNightlyPlannerCron,
+  stopNightlyPlannerCron,
 } from './server/nightlyCron.ts';
 import { searchProvider } from './server/searchProvider.ts';
 import { resolvePlantImageServer } from './server/plantImages.ts';
@@ -40,6 +41,7 @@ import { formatLocalDate, scheduleGardenHorizon } from './src/lib/scheduler.ts';
 import {
   AccountPrivacyError,
   createUserSignedPhotoUrl,
+  createUserSignedPhotoUrlsBatch,
   deleteAuthenticatedUserAccount,
   exportAuthenticatedUserData,
 } from './server/accountPrivacy.ts';
@@ -63,15 +65,30 @@ import {
   deleteAccountBodySchema,
   emptyQuerySchema,
   locationReverseQuerySchema,
+  notificationSubscribeBodySchema,
+  notificationSyncScheduleBodySchema,
+  notificationTestBodySchema,
+  notificationUnsubscribeBodySchema,
   plannerReplanBodySchema,
   plantImageQuerySchema,
   ragIndexBodySchema,
   redeemInviteBodySchema,
   revokeSessionsBodySchema,
   storageSignedUrlQuerySchema,
+  storageSignedUrlsBatchBodySchema,
   validateRequestInput,
   weatherQuerySchema,
 } from './server/apiSchemas.ts';
+import {
+  getPublicVapidStatus,
+  isValidPushEndpointUrl,
+  removeUserPushSubscription,
+  saveUserPushSubscription,
+  sendTestPushToUser,
+  startNotificationDispatchCron,
+  stopNotificationDispatchCron,
+  syncUserPushSchedule,
+} from './server/webPush.ts';
 import {
   createIpBackstopRateLimiter,
   createRateLimiter,
@@ -807,6 +824,40 @@ export function createApp() {
     },
   );
 
+  // Batch private storage signed URLs (eliminates N+1 calls on plant list load)
+  app.post(
+    '/api/storage/signed-urls',
+    imageIpBackstop,
+    requireAuth,
+    imageRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = validateRequestInput(
+          storageSignedUrlsBatchBodySchema,
+          req.body,
+          res,
+          'INVALID_STORAGE_PATH',
+        );
+        if (!body) return;
+
+        const signedBatch = await createUserSignedPhotoUrlsBatch({
+          userId: req.authUser!.uid,
+          authHeader: req.headers.authorization,
+          storagePaths: body.paths,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, signedBatch);
+      } catch (err) {
+        if (err instanceof AccountPrivacyError) {
+          sendJsonError(res, err.statusCode, err.code, err.message);
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Unable to sign private photo URLs.';
+        sendJsonError(res, 500, 'STORAGE_SIGN_FAILED', msg);
+      }
+    },
+  );
+
   // ---------------------------------------------------------------------------
   // Export My Personal Data (RLS-scoped JSON download, includes photo paths)
   // ---------------------------------------------------------------------------
@@ -1058,6 +1109,169 @@ export function createApp() {
   });
 
   // ---------------------------------------------------------------------------
+  // Mobile-First Notifications & Web Push (Authenticated + VAPID + Quiet Hours)
+  // ---------------------------------------------------------------------------
+  app.get('/api/notifications/push-config', requireAuth, (req, res) => {
+    const validQuery = validateRequestInput(emptyQuerySchema, req.query, res, 'INVALID_QUERY');
+    if (!validQuery) return;
+    res.setHeader('Cache-Control', 'no-store');
+    sendJsonOk(res, getPublicVapidStatus());
+  });
+
+  app.post(
+    '/api/notifications/subscribe',
+    requireAuth,
+    securityRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = validateRequestInput(
+          notificationSubscribeBodySchema,
+          req.body,
+          res,
+          'VALIDATION_ERROR',
+        );
+        if (!body) return;
+
+        if (!isValidPushEndpointUrl(body.subscription.endpoint)) {
+          sendJsonError(
+            res,
+            400,
+            'INVALID_PUSH_ENDPOINT',
+            'Push subscription endpoint must be a valid public HTTPS URL.',
+          );
+          return;
+        }
+
+        const result = await saveUserPushSubscription({
+          userId: req.authUser!.uid,
+          authHeader: req.headers.authorization,
+          subscription: {
+            endpoint: body.subscription.endpoint,
+            keys: {
+              p256dh: body.subscription.keys.p256dh,
+              auth: body.subscription.keys.auth,
+            },
+          },
+          platform: body.platform,
+          isStandalone: body.isStandalone,
+          timezone: body.timezone,
+          language: body.language,
+          quietHoursEnabled: body.quietHoursEnabled,
+          quietHoursStart: body.quietHoursStart,
+          quietHoursEnd: body.quietHoursEnd,
+          vacationMode: body.vacationMode,
+          caretakerConfigured: body.caretakerConfigured,
+          userAgent: req.get('user-agent') || '',
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to save push subscription.';
+        sendJsonError(res, 500, 'PUSH_SUBSCRIBE_FAILED', message);
+      }
+    },
+  );
+
+  app.delete(
+    '/api/notifications/unsubscribe',
+    requireAuth,
+    securityRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = validateRequestInput(
+          notificationUnsubscribeBodySchema,
+          req.body ?? {},
+          res,
+          'VALIDATION_ERROR',
+        );
+        if (!body) return;
+
+        if (body.endpoint && !isValidPushEndpointUrl(body.endpoint)) {
+          sendJsonError(res, 400, 'INVALID_PUSH_ENDPOINT', 'Invalid push endpoint URL.');
+          return;
+        }
+
+        const result = await removeUserPushSubscription({
+          userId: req.authUser!.uid,
+          authHeader: req.headers.authorization,
+          endpoint: body.endpoint,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to remove push subscription.';
+        sendJsonError(res, 500, 'PUSH_UNSUBSCRIBE_FAILED', message);
+      }
+    },
+  );
+
+  app.post(
+    '/api/notifications/sync-schedule',
+    requireAuth,
+    aiRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = validateRequestInput(
+          notificationSyncScheduleBodySchema,
+          req.body,
+          res,
+          'VALIDATION_ERROR',
+        );
+        if (!body) return;
+
+        const result = await syncUserPushSchedule({
+          userId: req.authUser!.uid,
+          authHeader: req.headers.authorization,
+          reminders: body.reminders.map((r) => ({
+            ...r,
+            plantName: sanitizeText(r.plantName, 140),
+            instructions: sanitizeText(r.instructions, 400),
+          })),
+          timezone: body.timezone,
+          language: body.language,
+          quietHoursEnabled: body.quietHoursEnabled,
+          quietHoursStart: body.quietHoursStart,
+          quietHoursEnd: body.quietHoursEnd,
+          vacationMode: body.vacationMode,
+          caretakerConfigured: body.caretakerConfigured,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to sync reminder schedule.';
+        sendJsonError(res, 500, 'PUSH_SYNC_FAILED', message);
+      }
+    },
+  );
+
+  app.post(
+    '/api/notifications/test',
+    requireAuth,
+    securityRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = validateRequestInput(
+          notificationTestBodySchema,
+          req.body ?? {},
+          res,
+          'VALIDATION_ERROR',
+        );
+        if (!body) return;
+
+        const result = await sendTestPushToUser({
+          userId: req.authUser!.uid,
+          language: body.language,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to deliver test push.';
+        sendJsonError(res, 500, 'PUSH_TEST_FAILED', message);
+      }
+    },
+  );
+
+  // ---------------------------------------------------------------------------
   // Unknown /api and /api/* routes MUST always return JSON 404 (never index.html)
   // ---------------------------------------------------------------------------
   app.use('/api', (req: Request, res: Response) => {
@@ -1125,6 +1339,7 @@ export function listRegisteredApiRoutes(
 async function startServer() {
   const app = createApp();
   startNightlyPlannerCron();
+  startNotificationDispatchCron();
   const httpServer = http.createServer(app);
 
   const distDir = path.resolve(process.cwd(), 'dist');
@@ -1202,15 +1417,38 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
       vite.middlewares(req, res, next);
     });
   } else {
-    app.use(express.static(distDir));
-    app.get('*', (req: Request, res: Response) => {
-      if (req.path === '/api' || req.path.startsWith('/api/')) {
-        sendJsonError(res, 404, 'not_found', `API endpoint not found: ${req.method} ${req.originalUrl}`);
+    configureProductionStaticRoutes(app, distDir);
+  }
+
+  let isShuttingDown = false;
+  const handleShutdown = (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`[PLANTIFY] Received ${signal}. Shutting down gracefully...`);
+    stopNightlyPlannerCron();
+    stopNotificationDispatchCron();
+
+    const forceExitTimer = setTimeout(() => {
+      console.warn('[PLANTIFY] Graceful shutdown timed out after 10s; forcing exit.');
+      process.exit(1);
+    }, 10_000);
+    if (typeof forceExitTimer.unref === 'function') {
+      forceExitTimer.unref();
+    }
+
+    httpServer.close((err) => {
+      clearTimeout(forceExitTimer);
+      if (err) {
+        console.error('[PLANTIFY] Error closing HTTP server:', err);
+        process.exit(1);
         return;
       }
-      res.sendFile(distIndexPath);
+      process.exit(0);
     });
-  }
+  };
+
+  process.once('SIGTERM', () => handleShutdown('SIGTERM'));
+  process.once('SIGINT', () => handleShutdown('SIGINT'));
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`PLANTIFY server listening on http://0.0.0.0:${PORT}`);
@@ -1219,6 +1457,53 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
       console.log('Registered API routes:');
       console.table(apiRoutes);
     }
+  });
+}
+
+const NO_CACHE_STATIC_FILES = new Set([
+  'index.html',
+  'sw.js',
+  'registerSW.js',
+  'manifest.webmanifest',
+]);
+
+/**
+ * Configures production static serving with proper Cache-Control policies:
+ * - Hashed Vite bundles under `/assets/*`: immutable 1-year cache
+ * - `index.html`, `sw.js`, `manifest.webmanifest`: `no-cache, must-revalidate`
+ * - Other static assets (icons, local plant photos): 1-day cache
+ */
+export function configureProductionStaticRoutes(app: express.Express, distDir: string): void {
+  const distIndexPath = path.join(distDir, 'index.html');
+  const assetsDir = path.join(distDir, 'assets');
+
+  app.use(
+    express.static(distDir, {
+      etag: true,
+      lastModified: true,
+      setHeaders: (res, filePath) => {
+        const normalizedFile = path.resolve(filePath);
+        const baseName = path.basename(normalizedFile);
+        if (NO_CACHE_STATIC_FILES.has(baseName)) {
+          res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          return;
+        }
+        if (normalizedFile.startsWith(assetsDir + path.sep)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          return;
+        }
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+      },
+    }),
+  );
+
+  app.get('*', (req: Request, res: Response) => {
+    if (req.path === '/api' || req.path.startsWith('/api/')) {
+      sendJsonError(res, 404, 'not_found', `API endpoint not found: ${req.method} ${req.originalUrl}`);
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    res.sendFile(distIndexPath);
   });
 }
 

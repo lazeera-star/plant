@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
@@ -24,9 +24,13 @@ import {
   signOutSupabase,
   signUpWithBetaInviteCode,
 } from '../lib/supabase';
+import { CURATED_PLANT_IMAGE_PATHS } from '../lib/curatedPlantImages';
 import type { SupportedLanguage, ThemePreference } from '../types';
-import { PrivacyNoticePage } from './PrivacyNoticePage';
 import { PWAInstallButton } from './PWAInstallButton';
+
+const PrivacyNoticePage = lazy(() =>
+  import('./PrivacyNoticePage').then((m) => ({ default: m.PrivacyNoticePage })),
+);
 
 interface AuthGateProps {
   user: User | null;
@@ -412,7 +416,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         <section className="lg:col-span-7 flex flex-col justify-between rounded-3xl overflow-hidden border border-[#E4DDD0] dark:border-[#2A3830] bg-[#F3EFE6] dark:bg-[#1A231E]">
           <div className="relative h-64 sm:h-80 lg:h-96 overflow-hidden">
             <img
-              src="/src/assets/images/hero_botanical_conservatory_1795509819807.jpg"
+              src={CURATED_PLANT_IMAGE_PATHS.heroConservatory}
               alt="Sunlit indoor botanical collection"
               loading="lazy"
               decoding="async"
@@ -657,10 +661,12 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       </main>
 
       {showPrivacyNotice && (
-        <PrivacyNoticePage
-          language={language}
-          onClose={() => setShowPrivacyNotice(false)}
-        />
+        <Suspense fallback={null}>
+          <PrivacyNoticePage
+            language={language}
+            onClose={() => setShowPrivacyNotice(false)}
+          />
+        </Suspense>
       )}
     </div>
   );

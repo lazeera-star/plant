@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BoundedTtlCache } from './boundedCache.ts';
 import {
   embedTextWithGemini,
   GEMINI_EMBEDDING_DIMENSIONS,
@@ -109,12 +110,36 @@ interface StoredVectorChunk {
   embedding: number[];
 }
 
-// Per-user in-memory vector store (strictly isolated by userId) used as a cache
+// Per-user bounded in-memory vector store (strictly isolated by userId) used as a cache
 // and seamless fallback when the Supabase pgvector table/RPC has not been created yet.
-const userVectorMemory = new Map<string, StoredVectorChunk[]>();
+const RAG_MEMORY_TTL_MS = 6 * 60 * 60 * 1000;
+const userVectorMemory = new BoundedTtlCache<string, StoredVectorChunk[]>({
+  maxEntries: 200,
+  defaultTtlMs: RAG_MEMORY_TTL_MS,
+});
+// Tracks last Supabase-persisted content hashes per plantId so unchanged plants are skipped
+const lastSyncedPlantHashes = new BoundedTtlCache<string, Map<string, string>>({
+  maxEntries: 200,
+  defaultTtlMs: RAG_MEMORY_TTL_MS,
+});
 
 export function clearRagMemoryStore(): void {
   userVectorMemory.clear();
+  lastSyncedPlantHashes.clear();
+}
+
+function buildPlantSignatureMap(chunks: StoredVectorChunk[]): Map<string, string> {
+  const byPlant = new Map<string, string[]>();
+  for (const c of chunks) {
+    const list = byPlant.get(c.plantId) || [];
+    list.push(c.metadata.contentHash);
+    byPlant.set(c.plantId, list);
+  }
+  const out = new Map<string, string>();
+  for (const [plantId, hashes] of byPlant.entries()) {
+    out.set(plantId, hashes.sort().join(','));
+  }
+  return out;
 }
 
 function getSupabaseServerCreds(): { url: string; anonKey: string } | null {
@@ -375,11 +400,45 @@ export async function indexUserPlantChunks(params: {
     }
   }
 
-  userVectorMemory.set(params.userId, nextChunks);
+  userVectorMemory.set(params.userId, nextChunks, RAG_MEMORY_TTL_MS);
 
-  // Persist to Supabase pgvector `public.plant_knowledge_chunks` if configured and user Bearer token is present
+  // Persist to Supabase pgvector `public.plant_knowledge_chunks` incrementally by changed/removed plant_id
   const creds = getSupabaseServerCreds();
-  if (creds && params.authHeader && (indexedCount > 0 || existingMem.length === 0)) {
+  if (creds && params.authHeader) {
+    const nextSignatures = buildPlantSignatureMap(nextChunks);
+    const prevSignatures = lastSyncedPlantHashes.get(params.userId);
+
+    const changedPlantIds = new Set<string>();
+    const removedPlantIds = new Set<string>();
+
+    if (!prevSignatures) {
+      for (const plantId of nextSignatures.keys()) {
+        changedPlantIds.add(plantId);
+      }
+    } else {
+      for (const [plantId, sig] of nextSignatures.entries()) {
+        if (prevSignatures.get(plantId) !== sig) {
+          changedPlantIds.add(plantId);
+        }
+      }
+      for (const prevPlantId of prevSignatures.keys()) {
+        if (!nextSignatures.has(prevPlantId)) {
+          removedPlantIds.add(prevPlantId);
+        }
+      }
+    }
+
+    // Fast path: everything already synced to Supabase — skip redundant DB round-trips
+    if (prevSignatures && changedPlantIds.size === 0 && removedPlantIds.size === 0) {
+      return {
+        indexedCount,
+        skippedCount,
+        totalChunks: nextChunks.length,
+        storage: 'supabase_pgvector',
+        embeddingModel,
+      };
+    }
+
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
@@ -390,39 +449,53 @@ export async function indexUserPlantChunks(params: {
         Accept: 'application/json',
       };
 
-      // Clear previous chunks for this user (RLS also enforces auth.uid() = user_id)
-      const delResp = await fetch(
-        `${creds.url}/rest/v1/plant_knowledge_chunks?user_id=eq.${encodeURIComponent(params.userId)}`,
-        {
-          method: 'DELETE',
-          headers,
-          signal: controller.signal,
-        },
-      );
+      const plantsToDelete = Array.from(new Set([...changedPlantIds, ...removedPlantIds]));
+      const deleteUrl = !prevSignatures
+        ? `${creds.url}/rest/v1/plant_knowledge_chunks?user_id=eq.${encodeURIComponent(params.userId)}`
+        : `${creds.url}/rest/v1/plant_knowledge_chunks?user_id=eq.${encodeURIComponent(
+            params.userId,
+          )}&plant_id=in.(${encodeURIComponent(
+            plantsToDelete.map((id) => `"${id.replace(/"/g, '')}"`).join(','),
+          )})`;
+
+      const delResp = await fetch(deleteUrl, {
+        method: 'DELETE',
+        headers,
+        signal: controller.signal,
+      });
 
       if (delResp.ok || delResp.status === 204) {
-        const rows = nextChunks.map((c) => ({
-          id: c.id,
-          user_id: params.userId,
-          plant_id: c.plantId,
-          content: c.content,
-          metadata: c.metadata,
-          embedding: formatPgVector(c.embedding),
-          updated_at: c.metadata.updatedAt,
-        }));
+        const chunksToInsert = !prevSignatures
+          ? nextChunks
+          : nextChunks.filter((c) => changedPlantIds.has(c.plantId));
 
-        const insResp = await fetch(`${creds.url}/rest/v1/plant_knowledge_chunks`, {
-          method: 'POST',
-          headers: {
-            ...headers,
-            Prefer: 'return=minimal',
-          },
-          body: JSON.stringify(rows),
-          signal: controller.signal,
-        });
+        let writeOk = true;
+        if (chunksToInsert.length > 0) {
+          const rows = chunksToInsert.map((c) => ({
+            id: c.id,
+            user_id: params.userId,
+            plant_id: c.plantId,
+            content: c.content,
+            metadata: c.metadata,
+            embedding: formatPgVector(c.embedding),
+            updated_at: c.metadata.updatedAt,
+          }));
+
+          const insResp = await fetch(`${creds.url}/rest/v1/plant_knowledge_chunks`, {
+            method: 'POST',
+            headers: {
+              ...headers,
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify(rows),
+            signal: controller.signal,
+          });
+          writeOk = insResp.ok || insResp.status === 201;
+        }
         clearTimeout(timer);
 
-        if (insResp.ok || insResp.status === 201) {
+        if (writeOk) {
+          lastSyncedPlantHashes.set(params.userId, nextSignatures, RAG_MEMORY_TTL_MS);
           return {
             indexedCount,
             skippedCount,

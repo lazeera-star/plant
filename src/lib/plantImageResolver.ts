@@ -1,6 +1,7 @@
 import { apiFetchJson } from './apiClient';
 import { getSupabaseAuthHeaders } from './supabase';
 import { isPrivateStoragePhotoPath } from './plantPhotoStorage';
+import { CURATED_PLANT_IMAGES } from './curatedPlantImages';
 import catalogBackfillData from '../data/catalogImageBackfill.json';
 
 export type ClientPlantImageSource =
@@ -35,39 +36,7 @@ const CATALOG_BACKFILL_MAP = catalogBackfillData as Record<string, BackfillImage
 /**
  * Curated studio botanical photography map for instant zero-network rendering of popular plants.
  */
-export const CURATED_CLIENT_PLANT_IMAGES: Record<string, string> = {
-  'monstera deliciosa': '/src/assets/images/plant_monstera_deliciosa_1795509821621.jpg',
-  'monstera': '/src/assets/images/plant_monstera_deliciosa_1795509821621.jpg',
-  'swiss cheese plant': '/src/assets/images/plant_monstera_deliciosa_1795509821621.jpg',
-  'peace lily': '/src/assets/images/plant_peace_lily_1795509820178.jpg',
-  'spathiphyllum wallisii': '/src/assets/images/plant_peace_lily_1795509820178.jpg',
-  'spathiphyllum': '/src/assets/images/plant_peace_lily_1795509820178.jpg',
-  'snake plant': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  'mother in laws tongue': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  'dracaena trifasciata': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  'sansevieria trifasciata': '/src/assets/images/plant_snake_plant_1795509820760.jpg',
-  'tulsi': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'holy basil': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'tulsi holy basil': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'ocimum tenuiflorum': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'ocimum sanctum': '/src/assets/images/plant_tulsi_basil_1795509821622.jpg',
-  'golden pothos': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'money plant': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'pothos': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'devils ivy': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'epipremnum aureum': '/src/assets/images/plant_golden_pothos_1797148751686.jpg',
-  'aloe vera': '/src/assets/images/plant_aloe_vera_1797148754193.jpg',
-  'aloe barbadensis miller': '/src/assets/images/plant_aloe_vera_1797148754193.jpg',
-  'aloe barbadensis': '/src/assets/images/plant_aloe_vera_1797148754193.jpg',
-  'areca palm': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  'butterfly palm': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  'dypsis lutescens': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  'chrysalidocarpus lutescens': '/src/assets/images/plant_areca_palm_1797148753559.jpg',
-  'jade plant': '/src/assets/images/plant_jade_plant_1797148754649.jpg',
-  'crassula ovata': '/src/assets/images/plant_jade_plant_1797148754649.jpg',
-  'zz plant': '/src/assets/images/plant_zz_plant_1797148754388.jpg',
-  'zamioculcas zamiifolia': '/src/assets/images/plant_zz_plant_1797148754388.jpg',
-};
+export const CURATED_CLIENT_PLANT_IMAGES: Record<string, string> = CURATED_PLANT_IMAGES;
 
 const STORAGE_CACHE_KEY = 'plantify_resolved_plant_images_v2';
 const CACHE_MAX_ENTRIES = 320;
@@ -182,6 +151,10 @@ function writeLocalCache(key: string, value: ClientResolvedPlantImage): void {
     isPrivateStoragePhotoPath(value.imageUrl)
   ) {
     return;
+  }
+  if (memoryCache.size >= CACHE_MAX_ENTRIES && !memoryCache.has(key)) {
+    const oldest = memoryCache.keys().next().value;
+    if (oldest !== undefined) memoryCache.delete(oldest);
   }
   memoryCache.set(key, value);
   if (typeof window === 'undefined' || !window.localStorage) return;

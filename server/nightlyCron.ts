@@ -11,6 +11,7 @@ import type {
   PlantHealthEntry,
   UserSchedule,
 } from '../src/types.ts';
+import { BoundedTtlCache } from './boundedCache.ts';
 import { fetchOpenMeteoForecast } from './weather.ts';
 
 export interface UserPlanningSnapshot {
@@ -28,20 +29,27 @@ export interface UserPlanningSnapshot {
   latestResult?: GardenScheduleResult;
 }
 
-const activeSnapshots = new Map<string, UserPlanningSnapshot>();
+const SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const MAX_ACTIVE_SNAPSHOTS = 500;
+const activeSnapshots = new BoundedTtlCache<string, UserPlanningSnapshot>({
+  maxEntries: MAX_ACTIVE_SNAPSHOTS,
+  defaultTtlMs: SNAPSHOT_TTL_MS,
+});
 
 let cronTimer: ReturnType<typeof setTimeout> | null = null;
 let lastCronRunAt: string | null = null;
 let nextCronRunAt: string | null = null;
 let lastUsersReplanned = 0;
 
+export function clearNightlyPlannerSnapshotsForTests(): void {
+  activeSnapshots.clear();
+  lastCronRunAt = null;
+  lastUsersReplanned = 0;
+}
+
 export function registerUserPlanningSnapshot(snapshot: UserPlanningSnapshot): void {
   if (!snapshot.ownerId || !snapshot.schedule) return;
-  if (activeSnapshots.size >= 500 && !activeSnapshots.has(snapshot.ownerId)) {
-    const oldestKey = activeSnapshots.keys().next().value;
-    if (oldestKey) activeSnapshots.delete(oldestKey);
-  }
-  activeSnapshots.set(snapshot.ownerId, snapshot);
+  activeSnapshots.set(snapshot.ownerId, snapshot, SNAPSHOT_TTL_MS);
 }
 
 export function getUserLatestReplannedResult(uid: string): UserPlanningSnapshot | undefined {
@@ -87,12 +95,16 @@ export async function runNightlyReplanCycle(referenceDate = new Date()): Promise
         horizonDays: 14,
       });
 
-      activeSnapshots.set(uid, {
-        ...snap,
-        weatherDaily,
-        lastPlannedAt: ranAt,
-        latestResult: result,
-      });
+      activeSnapshots.set(
+        uid,
+        {
+          ...snap,
+          weatherDaily,
+          lastPlannedAt: ranAt,
+          latestResult: result,
+        },
+        SNAPSHOT_TTL_MS,
+      );
       processed++;
     } catch {
       // Isolate per-user planning failure so other users still replan cleanly

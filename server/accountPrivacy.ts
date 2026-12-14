@@ -143,6 +143,108 @@ export async function createUserSignedPhotoUrl(params: {
   };
 }
 
+/**
+ * Signs a batch of up to 100 short-lived (~1 hour) URLs in ONE Supabase Storage round-trip.
+ * Strictly validates every single path is owned by `params.userId` before signing anything.
+ */
+export async function createUserSignedPhotoUrlsBatch(params: {
+  userId: string;
+  authHeader?: string;
+  storagePaths: string[];
+  expiresInSeconds?: number;
+  fetcher?: typeof fetch;
+}): Promise<{ signedUrls: Record<string, string>; expiresIn: number }> {
+  const uniqueNormalized: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rawPath of params.storagePaths.slice(0, 100)) {
+    const normalized = normalizePrivateStoragePath(rawPath);
+    if (!normalized) {
+      throw new AccountPrivacyError(
+        400,
+        'INVALID_STORAGE_PATH',
+        'One or more private photo storage paths are invalid.',
+      );
+    }
+    if (!isStoragePathOwnedBy(normalized, params.userId)) {
+      throw new AccountPrivacyError(
+        403,
+        'FORBIDDEN_STORAGE_PATH',
+        'You can only read photos stored under your own account folder.',
+      );
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      uniqueNormalized.push(normalized);
+    }
+  }
+
+  const ttl = Math.max(60, Math.min(3600, Math.round(params.expiresInSeconds ?? SIGNED_URL_TTL_SECONDS)));
+  if (uniqueNormalized.length === 0) {
+    return { signedUrls: {}, expiresIn: ttl };
+  }
+
+  const cfg = requireSupabaseAnonConfig();
+  const headers = buildUserSupabaseHeaders(cfg.anonKey, params.authHeader);
+  const doFetch = params.fetcher ?? fetch;
+
+  const resp = await doFetch(
+    `${cfg.url}/storage/v1/object/sign/${encodeURIComponent(PLANT_PHOTOS_BUCKET)}`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ expiresIn: ttl, paths: uniqueNormalized }),
+    },
+  );
+
+  if (resp.status === 401 || resp.status === 403) {
+    throw new AccountPrivacyError(
+      403,
+      'FORBIDDEN_STORAGE_PATH',
+      'Storage policy rejected access to one or more photo paths.',
+    );
+  }
+
+  if (resp.ok) {
+    const payload = (await resp.json().catch(() => null)) as
+      | Array<{ path?: string; signedURL?: string; signedUrl?: string; error?: string | null }>
+      | null;
+    if (Array.isArray(payload)) {
+      const signedUrls: Record<string, string> = {};
+      for (let i = 0; i < payload.length; i += 1) {
+        const entry = payload[i];
+        const rawSigned = entry?.signedURL || entry?.signedUrl || '';
+        const itemPath = normalizePrivateStoragePath(entry?.path) || uniqueNormalized[i];
+        if (!rawSigned || !itemPath || !isStoragePathOwnedBy(itemPath, params.userId)) continue;
+        signedUrls[itemPath] = /^https?:\/\//i.test(rawSigned)
+          ? rawSigned
+          : `${cfg.url}/storage/v1${rawSigned.startsWith('/') ? '' : '/'}${rawSigned}`;
+      }
+      return { signedUrls, expiresIn: ttl };
+    }
+  }
+
+  // Fallback for older Storage proxies that only expose single-object signing
+  const signedUrls: Record<string, string> = {};
+  const results = await Promise.allSettled(
+    uniqueNormalized.map((storagePath) =>
+      createUserSignedPhotoUrl({
+        userId: params.userId,
+        authHeader: params.authHeader,
+        storagePath,
+        expiresInSeconds: ttl,
+        fetcher: doFetch,
+      }),
+    ),
+  );
+  for (const r of results) {
+    if (r.status === 'fulfilled') {
+      signedUrls[r.value.path] = r.value.signedUrl;
+    }
+  }
+  return { signedUrls, expiresIn: ttl };
+}
+
 interface StorageListItem {
   name?: string;
   id?: string | null;
@@ -355,6 +457,7 @@ export interface UserDataExportPayload {
   knowledgeChunks: unknown[];
   geminiDailyUsage: unknown[];
   invites?: unknown[];
+  pushSubscriptions?: unknown[];
 }
 
 /**
@@ -378,7 +481,9 @@ export async function exportAuthenticatedUserData(params: {
     careGuidesRows,
     knowledgeChunksRows,
     geminiUsageRows,
+    legacyGeminiUsageRows,
     inviteRows,
+    pushSubscriptionRows,
     storagePaths,
   ] = await Promise.all([
     fetchRlsTableRows({
@@ -416,6 +521,14 @@ export async function exportAuthenticatedUserData(params: {
     fetchRlsTableRows({
       cfg,
       headers,
+      table: 'gemini_usage',
+      query: `select=day,count,updated_at&user_id=eq.${uidEnc}&order=day.desc`,
+      required: false,
+      fetcher: doFetch,
+    }),
+    fetchRlsTableRows({
+      cfg,
+      headers,
       table: 'gemini_daily_usage',
       query: `select=usage_date,request_count,updated_at&user_id=eq.${uidEnc}&order=usage_date.desc`,
       required: false,
@@ -429,12 +542,23 @@ export async function exportAuthenticatedUserData(params: {
       required: false,
       fetcher: doFetch,
     }),
+    fetchRlsTableRows({
+      cfg,
+      headers,
+      table: 'push_subscriptions',
+      query: `select=id,endpoint,platform,is_standalone,timezone,quiet_hours_enabled,vacation_mode,updated_at&user_id=eq.${uidEnc}`,
+      required: false,
+      fetcher: doFetch,
+    }),
     listUserPrivateStoragePaths({
       userId: params.userId,
       authHeader: params.authHeader,
       fetcher: doFetch,
     }).catch(() => [] as string[]),
   ]);
+
+  const combinedGeminiUsage =
+    geminiUsageRows.length > 0 ? geminiUsageRows : legacyGeminiUsageRows;
 
   const photoPathSet = new Set<string>(storagePaths);
   for (const row of plantsRows) {
@@ -459,8 +583,9 @@ export async function exportAuthenticatedUserData(params: {
     photoPaths: Array.from(photoPathSet).sort(),
     careGuidesCache: careGuidesRows,
     knowledgeChunks: knowledgeChunksRows,
-    geminiDailyUsage: geminiUsageRows,
+    geminiDailyUsage: combinedGeminiUsage,
     invites: inviteRows,
+    pushSubscriptions: pushSubscriptionRows,
   };
 }
 

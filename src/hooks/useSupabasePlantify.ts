@@ -30,6 +30,8 @@ import {
 import {
   dispatchDueOfflineReminders,
   notifyServiceWorkerScheduleRefresh,
+  subscribeDeviceToWebPush,
+  syncMobilePushScheduleToServer,
 } from '../lib/localReminders';
 import {
   flushOutboxQueue,
@@ -58,6 +60,7 @@ import {
   isBase64ImageDataUrl,
   isPrivateStoragePhotoPath,
   migrateLegacyBase64PhotosOnce,
+  prefetchSignedPlantPhotoUrls,
   uploadPrivatePlantPhoto,
   wipeAllClientCachesAndStorage,
 } from '../lib/plantPhotoStorage';
@@ -633,6 +636,15 @@ export function useSupabasePlantify() {
     const rows = (finalData || []) as SupabasePlantRow[];
     setPlantRows(rows);
     setLastSyncedAt(new Date().toISOString());
+
+    // Batch-sign private plant photos in one request so cards hit the memory cache without N+1 calls
+    const privatePhotoPaths = rows
+      .map((r) => r.image_url)
+      .filter((u): u is string => typeof u === 'string' && isPrivateStoragePhotoPath(u));
+    if (privatePhotoPaths.length > 0) {
+      void prefetchSignedPlantPhotoUrls(privatePhotoPaths, { userId: uid });
+    }
+
     return rows;
   }, [withTimeout]);
 
@@ -685,6 +697,20 @@ export function useSupabasePlantify() {
         : !existing
         ? authMetaFullName
         : '';
+
+    // Skip redundant write on login/refresh when the profile row already exists with initialized fields
+    const existingAlreadyInitialized =
+      Boolean(existing) &&
+      existing!.caretaker_name !== null &&
+      existing!.caretaker_name !== undefined &&
+      existing!.caretaker_phone !== null &&
+      existing!.caretaker_phone !== undefined &&
+      (!hasFullNameCol || (existing!.full_name !== null && existing!.full_name !== undefined));
+
+    if (existingAlreadyInitialized) {
+      setProfileRow(existing!);
+      return existing!;
+    }
 
     const upsertRes = await withTimeout(
       hasFullNameCol
@@ -3140,21 +3166,52 @@ export function useSupabasePlantify() {
   ]);
 
   const syncOfflineRemindersNow = useCallback(
-    async (opts?: { vacationMode?: boolean }): Promise<void> => {
+    async (opts?: { vacationMode?: boolean; language?: SupportedLanguage }): Promise<void> => {
       if (!user || betaInviteRequired || loading) return;
       try {
+        const effectiveLang = opts?.language || languagePref || 'en';
+        const caretakerConfigured = Boolean((profileRow?.caretaker_phone || '').trim());
         await prefetchNext7DaysToDexie(user.id, mappedCollection.tasks, schedule);
         await refreshOfflineMetaFromDexie(user.id);
-        if (opts?.vacationMode) return;
-        const handledBySw = await notifyServiceWorkerScheduleRefresh(user.id, schedule, opts);
+
+        // Keep server-side background Web Push schedule synced when push is already enabled
+        void syncMobilePushScheduleToServer({
+          tasks: mappedCollection.tasks,
+          schedule,
+          todayStr: todayYYYYMMDD,
+          language: effectiveLang,
+          vacationMode: opts?.vacationMode,
+          caretakerConfigured,
+        });
+
+        const reminderOpts = {
+          vacationMode: opts?.vacationMode,
+          caretakerConfigured,
+          language: effectiveLang,
+        };
+        const handledBySw = await notifyServiceWorkerScheduleRefresh(
+          user.id,
+          schedule,
+          reminderOpts,
+        );
         if (!handledBySw) {
-          await dispatchDueOfflineReminders(user.id, schedule, new Date(), opts);
+          await dispatchDueOfflineReminders(user.id, schedule, new Date(), reminderOpts);
         }
       } catch {
         // Non-blocking: local reminder check degrades gracefully if IndexedDB/SW unavailable
       }
     },
-    [betaInviteRequired, loading, mappedCollection.tasks, refreshOfflineMetaFromDexie, schedule, user],
+    [
+      betaInviteRequired,
+      languagePref,
+      loading,
+      mappedCollection.tasks,
+      profileRow?.caretaker_phone,
+      refreshOfflineMetaFromDexie,
+      schedule,
+      todayYYYYMMDD,
+      user,
+    ],
   );
 
   // Mirror real collections & next 7 days of scheduled reminders into Dexie whenever data changes
@@ -3226,6 +3283,12 @@ export function useSupabasePlantify() {
         if (handledSwEventsRef.current.has(dedupeKey)) return;
         handledSwEventsRef.current.add(dedupeKey);
         void flushOfflineOutbox();
+      } else if (msg.type === 'SW_PUSH_SUBSCRIPTION_CHANGED') {
+        void subscribeDeviceToWebPush({
+          schedule,
+          language: languagePref,
+          caretakerConfigured: Boolean((profileRow?.caretaker_phone || '').trim()),
+        });
       }
     };
 

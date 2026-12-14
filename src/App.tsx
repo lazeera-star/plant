@@ -20,21 +20,10 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AuthGate } from './components/AuthGate';
-import { CalendarView } from './components/CalendarView';
-import { DailyPlannerView } from './components/DailyPlannerView';
 import { DashboardView } from './components/DashboardView';
-import { EmergencyCaretakerPanel } from './components/EmergencyCaretakerPanel';
 import { TabErrorBoundary } from './components/ErrorBoundary';
-import { GameProgressSheet } from './components/GameProgressSheet';
-import { IdentifyPlantView } from './components/IdentifyPlantView';
-import { LevelUpModal } from './components/LevelUpModal';
 import { OfflineIndicator, OfflineSyncStatusBadge, PWAInstallButton } from './components/PWAInstallButton';
-import { PlantAssistantView } from './components/PlantAssistantView';
-import { PlantHelperDrawer } from './components/PlantHelperDrawer';
-import { PlantProfileView } from './components/PlantProfileView';
 import { PlantsCollectionView } from './components/PlantsCollectionView';
-import { SettingsSecurityView } from './components/SettingsSecurityView';
-import { VoiceAssistantModal } from './components/VoiceAssistantModal';
 import { WaterUndoToast, type WaterToastPayload } from './components/WaterUndoToast';
 import { useCareCardGamification } from './hooks/useCareCardGamification';
 import { useGameProgress } from './hooks/useGameProgress';
@@ -48,6 +37,7 @@ import { sanitizeClientErrorMessage } from './lib/apiClient';
 import { getDisplayCommonName } from './lib/botanicalPlainLanguage';
 import type { StampAwardReceipt } from './lib/careGamification';
 import { normalizeGameActionType, type GameRewardReceipt } from './lib/gameEngine';
+import { parseNotificationDeepLink } from './lib/mobileNotificationPlatform';
 import { formatTimeInTimezone } from './lib/scheduler';
 import { evaluateHeaderWeatherAlerts } from './lib/smartWateringEngine';
 import {
@@ -64,6 +54,52 @@ import { formatTime12h } from './lib/timeFormat';
 import type { CareTask, SupportedLanguage, ThemePreference } from './types';
 
 const VictoryConfetti = lazy(() => import('./components/VictoryConfetti'));
+const CalendarView = lazy(() =>
+  import('./components/CalendarView').then((m) => ({ default: m.CalendarView })),
+);
+const DailyPlannerView = lazy(() =>
+  import('./components/DailyPlannerView').then((m) => ({ default: m.DailyPlannerView })),
+);
+const EmergencyCaretakerPanel = lazy(() =>
+  import('./components/EmergencyCaretakerPanel').then((m) => ({ default: m.EmergencyCaretakerPanel })),
+);
+const GameProgressSheet = lazy(() =>
+  import('./components/GameProgressSheet').then((m) => ({ default: m.GameProgressSheet })),
+);
+const IdentifyPlantView = lazy(() =>
+  import('./components/IdentifyPlantView').then((m) => ({ default: m.IdentifyPlantView })),
+);
+const LevelUpModal = lazy(() =>
+  import('./components/LevelUpModal').then((m) => ({ default: m.LevelUpModal })),
+);
+const PlantAssistantView = lazy(() =>
+  import('./components/PlantAssistantView').then((m) => ({ default: m.PlantAssistantView })),
+);
+const PlantHelperDrawer = lazy(() =>
+  import('./components/PlantHelperDrawer').then((m) => ({ default: m.PlantHelperDrawer })),
+);
+const PlantProfileView = lazy(() =>
+  import('./components/PlantProfileView').then((m) => ({ default: m.PlantProfileView })),
+);
+const SettingsSecurityView = lazy(() =>
+  import('./components/SettingsSecurityView').then((m) => ({ default: m.SettingsSecurityView })),
+);
+const VoiceAssistantModal = lazy(() =>
+  import('./components/VoiceAssistantModal').then((m) => ({ default: m.VoiceAssistantModal })),
+);
+
+function TabLoadingFallback({ language }: { language: SupportedLanguage }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white/80 dark:bg-[#1A231E]/80 p-10 min-h-[260px] flex flex-col items-center justify-center gap-3 text-sm text-[#526057] dark:text-[#B9C5BD]"
+    >
+      <Leaf className="w-5 h-5 text-[#1F4E3D] dark:text-[#98C3A4] animate-pulse" aria-hidden="true" />
+      <span>{language === 'hi' ? 'लोड हो रहा है...' : 'Loading view...'}</span>
+    </div>
+  );
+}
 
 type NavView =
   | 'dashboard'
@@ -261,7 +297,38 @@ export default function App() {
       return;
     }
 
-    if (game.streak.vacationMode || !hasUserUnlockedSound() || isCurrentlyQuietHours(headerNow)) {
+    if (isCurrentlyQuietHours(headerNow)) {
+      return;
+    }
+
+    if (game.streak.vacationMode) {
+      const holidayToastKey = `holiday_caretaker:${data.todayYYYYMMDD}`;
+      if (dueNowToday.length > 0 && !seenReminderKeysRef.current.has(holidayToastKey)) {
+        seenReminderKeysRef.current.add(holidayToastKey);
+        if (hasUserUnlockedSound()) {
+          play('notification');
+        }
+        const caretakerConfigured = Boolean((data.profileRow?.caretaker_phone || '').trim());
+        showUndoToast(
+          {
+            kind: 'notification',
+            plantName: language === 'hi' ? 'अवकाश मोड' : 'Holiday Mode',
+            message: caretakerConfigured
+              ? language === 'hi'
+                ? 'अवकाश मोड सक्रिय है — केयरटेकर को WhatsApp अपडेट भेजने के लिए टैप करें।'
+                : 'Holiday mode active — check Today & Caretaker to share an update.'
+              : language === 'hi'
+              ? 'अवकाश मोड सक्रिय है — पौधों की देखभाल के लिए केयरटेकर जोड़ें।'
+              : 'Holiday mode active — add an emergency caretaker for due tasks.',
+            canUndo: false,
+          },
+          null,
+        );
+      }
+      return;
+    }
+
+    if (!hasUserUnlockedSound()) {
       return;
     }
 
@@ -288,6 +355,7 @@ export default function App() {
   }, [
     data.betaInviteRequired,
     data.loading,
+    data.profileRow?.caretaker_phone,
     data.schedule,
     data.tasks,
     data.todayYYYYMMDD,
@@ -297,12 +365,86 @@ export default function App() {
     language,
   ]);
 
+  // Handle notification tap deep links from URL (?plantId=...&view=...) and active Service Worker messages
+  useEffect(() => {
+    if (!data.user || data.loading || data.betaInviteRequired || typeof window === 'undefined') return;
+
+    const applyDeepLink = (payload: { plantId?: string; view?: string }) => {
+      if (payload.plantId) {
+        const exists = data.plants.some((p) => p.id === payload.plantId);
+        if (exists) {
+          setCatalogOpen(false);
+          setSelectedPlantId(payload.plantId);
+          setActiveView('plants');
+          return;
+        }
+      }
+      if (
+        payload.view === 'dashboard' ||
+        payload.view === 'plants' ||
+        payload.view === 'identify' ||
+        payload.view === 'planner' ||
+        payload.view === 'calendar' ||
+        payload.view === 'assistant' ||
+        payload.view === 'settings'
+      ) {
+        setSelectedPlantId(null);
+        setCatalogOpen(false);
+        setActiveView(payload.view);
+      }
+    };
+
+    const parsedFromUrl = parseNotificationDeepLink(window.location.search);
+    if (parsedFromUrl.plantId || parsedFromUrl.view || parsedFromUrl.taskId) {
+      applyDeepLink(parsedFromUrl);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    const onSwMessage = (event: MessageEvent) => {
+      const msg = event.data as { type?: string; plantId?: string; view?: string } | undefined;
+      if (msg?.type === 'SW_OPEN_PLANT_REMINDER') {
+        applyDeepLink(msg);
+      }
+    };
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel('plantify-sw-sync');
+        channel.onmessage = (event) => {
+          const msg = event.data as { type?: string; plantId?: string; view?: string } | undefined;
+          if (msg?.type === 'SW_OPEN_PLANT_REMINDER') {
+            applyDeepLink(msg);
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      if (channel) {
+        channel.close();
+      }
+    };
+  }, [data.betaInviteRequired, data.loading, data.plants, data.user]);
+
   // Trigger Dexie/Service-Worker offline reminder checks on tab wake, visibility change, and clock ticks
   useEffect(() => {
     if (!data.user || data.loading || data.betaInviteRequired) return;
     const runReminderSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void data.syncOfflineRemindersNow({ vacationMode: game.streak.vacationMode });
+      void data.syncOfflineRemindersNow({
+        vacationMode: game.streak.vacationMode,
+        language,
+      });
     };
 
     runReminderSync();
@@ -322,6 +464,7 @@ export default function App() {
     data.user,
     game.streak.vacationMode,
     headerNow,
+    language,
   ]);
 
   const handleLanguageChange = async (lang: SupportedLanguage) => {
@@ -1361,28 +1504,30 @@ export default function App() {
               resetKey={`profile-${selectedPlant.id}`}
               onRetry={() => void data.refreshPlants()}
             >
-              <PlantProfileView
-                plant={selectedPlant}
-                profile={selectedCareProfile}
-                tasks={data.tasks}
-                healthEntries={data.healthHistory}
-                language={language}
-                onBack={() => setSelectedPlantId(null)}
-                onUpdateProfile={async (plantId, plantPatch, profilePatch) => {
-                  await data.updateRealPlant(plantId, plantPatch, profilePatch);
-                }}
-                onRefreshResearch={data.refreshPlantResearch}
-                onDeletePlant={async (plantId) => {
-                  await data.deleteRealPlant(plantId);
-                  setSelectedPlantId(null);
-                }}
-                onAddHealthEntry={data.addHealthHistoryEntry}
-                onToggleHealthResolved={handleToggleHealthResolvedWithReward}
-                onDeleteHealthEntry={data.deleteHealthHistoryEntry}
-                onCompleteTask={handleCompleteCareTask}
-                onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-                onAutoFillCareGuide={data.autoFillPlantCareGuide}
-              />
+              <Suspense fallback={<TabLoadingFallback language={language} />}>
+                <PlantProfileView
+                  plant={selectedPlant}
+                  profile={selectedCareProfile}
+                  tasks={data.tasks}
+                  healthEntries={data.healthHistory}
+                  language={language}
+                  onBack={() => setSelectedPlantId(null)}
+                  onUpdateProfile={async (plantId, plantPatch, profilePatch) => {
+                    await data.updateRealPlant(plantId, plantPatch, profilePatch);
+                  }}
+                  onRefreshResearch={data.refreshPlantResearch}
+                  onDeletePlant={async (plantId) => {
+                    await data.deleteRealPlant(plantId);
+                    setSelectedPlantId(null);
+                  }}
+                  onAddHealthEntry={data.addHealthHistoryEntry}
+                  onToggleHealthResolved={handleToggleHealthResolvedWithReward}
+                  onDeleteHealthEntry={data.deleteHealthHistoryEntry}
+                  onCompleteTask={handleCompleteCareTask}
+                  onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                  onAutoFillCareGuide={data.autoFillPlantCareGuide}
+                />
+              </Suspense>
             </TabErrorBoundary>
           ) : (
             <>
@@ -1490,23 +1635,25 @@ export default function App() {
                   resetKey="identify"
                   onRetry={() => void data.refreshPlants()}
                 >
-                  <IdentifyPlantView
-                    language={language}
-                    plants={data.plants}
-                    schedule={data.schedule}
-                    plantScans={data.plantScans}
-                    onAddIdentifiedPlant={handleAddIdentifiedPlantWithReward}
-                    onSaveScanRecord={handleSaveScanRecordWithReward}
-                    onApplyTreatmentPlan={handleApplyTreatmentPlanWithReward}
-                    onReportWrongScan={data.reportWrongScanResult}
-                    onSearchCatalog={data.searchAndCachePlantCatalog}
-                    onAutoFillCareGuide={data.autoFillPlantCareGuide}
-                    onDoneNavigate={(plantId) => {
-                      if (plantId) handleOpenPlant(plantId);
-                      else handleNavigate('plants');
-                    }}
-                    onOpenPlanner={() => handleNavigate('planner')}
-                  />
+                  <Suspense fallback={<TabLoadingFallback language={language} />}>
+                    <IdentifyPlantView
+                      language={language}
+                      plants={data.plants}
+                      schedule={data.schedule}
+                      plantScans={data.plantScans}
+                      onAddIdentifiedPlant={handleAddIdentifiedPlantWithReward}
+                      onSaveScanRecord={handleSaveScanRecordWithReward}
+                      onApplyTreatmentPlan={handleApplyTreatmentPlanWithReward}
+                      onReportWrongScan={data.reportWrongScanResult}
+                      onSearchCatalog={data.searchAndCachePlantCatalog}
+                      onAutoFillCareGuide={data.autoFillPlantCareGuide}
+                      onDoneNavigate={(plantId) => {
+                        if (plantId) handleOpenPlant(plantId);
+                        else handleNavigate('plants');
+                      }}
+                      onOpenPlanner={() => handleNavigate('planner')}
+                    />
+                  </Suspense>
                 </TabErrorBoundary>
               )}
 
@@ -1517,38 +1664,40 @@ export default function App() {
                   resetKey="planner"
                   onRetry={() => void data.refreshPlants()}
                 >
-                  <div className="space-y-6">
-                    <EmergencyCaretakerPanel
-                      profileRow={data.profileRow}
-                      ownerName={data.ownerName}
-                      dueTodayPlants={data.dueTodayPlants}
-                      today={data.todayYYYYMMDD}
-                      onSaveCaretaker={data.saveCaretakerDetails}
-                      onRemoveCaretaker={data.removeCaretakerDetails}
-                      onCaretakerUpdateSent={game.recordCaretakerUpdateSent}
-                    />
-                    <DailyPlannerView
-                      language={language}
-                      tasks={data.tasks}
-                      plants={data.plants}
-                      schedule={data.schedule}
-                      weatherCache={data.weatherCache}
-                      weatherAdjustments={data.weatherAdjustments}
-                      replanBusy={data.replanBusy}
-                      scheduleBanner={plannerBanner}
-                      offlineSyncState={data.offlineSyncState}
-                      onDismissBanner={() => setPlannerBanner(null)}
-                      onReplan14Days={handleReplan14Days}
-                      onSaveRoutine={data.saveRoutine}
-                      onOpenCalendar={() => handleNavigate('calendar')}
-                      onCompleteTask={handleCompleteCareTask}
-                      onSkipTask={handleSkipTaskWithUndo}
-                      onRescheduleTask={handleRescheduleWithUndo}
-                      onKeepOriginalSchedule={handleKeepOriginalScheduleWithUndo}
-                      onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-                      onViewPlant={handleOpenPlant}
-                    />
-                  </div>
+                  <Suspense fallback={<TabLoadingFallback language={language} />}>
+                    <div className="space-y-6">
+                      <EmergencyCaretakerPanel
+                        profileRow={data.profileRow}
+                        ownerName={data.ownerName}
+                        dueTodayPlants={data.dueTodayPlants}
+                        today={data.todayYYYYMMDD}
+                        onSaveCaretaker={data.saveCaretakerDetails}
+                        onRemoveCaretaker={data.removeCaretakerDetails}
+                        onCaretakerUpdateSent={game.recordCaretakerUpdateSent}
+                      />
+                      <DailyPlannerView
+                        language={language}
+                        tasks={data.tasks}
+                        plants={data.plants}
+                        schedule={data.schedule}
+                        weatherCache={data.weatherCache}
+                        weatherAdjustments={data.weatherAdjustments}
+                        replanBusy={data.replanBusy}
+                        scheduleBanner={plannerBanner}
+                        offlineSyncState={data.offlineSyncState}
+                        onDismissBanner={() => setPlannerBanner(null)}
+                        onReplan14Days={handleReplan14Days}
+                        onSaveRoutine={data.saveRoutine}
+                        onOpenCalendar={() => handleNavigate('calendar')}
+                        onCompleteTask={handleCompleteCareTask}
+                        onSkipTask={handleSkipTaskWithUndo}
+                        onRescheduleTask={handleRescheduleWithUndo}
+                        onKeepOriginalSchedule={handleKeepOriginalScheduleWithUndo}
+                        onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                        onViewPlant={handleOpenPlant}
+                      />
+                    </div>
+                  </Suspense>
                 </TabErrorBoundary>
               )}
 
@@ -1559,20 +1708,22 @@ export default function App() {
                   resetKey="calendar"
                   onRetry={() => void data.refreshPlants()}
                 >
-                  <CalendarView
-                    language={language}
-                    tasks={data.calendarTasks}
-                    plants={data.plants}
-                    careLogs={data.careLogs}
-                    schedule={data.schedule}
-                    weatherCache={data.weatherCache}
-                    replanBusy={data.replanBusy}
-                    onReplan14Days={handleReplan14Days}
-                    onCompleteTask={handleCompleteCareTask}
-                    onSnoozeTask={handleRescheduleWithUndo}
-                    onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-                    onViewPlant={handleOpenPlant}
-                  />
+                  <Suspense fallback={<TabLoadingFallback language={language} />}>
+                    <CalendarView
+                      language={language}
+                      tasks={data.calendarTasks}
+                      plants={data.plants}
+                      careLogs={data.careLogs}
+                      schedule={data.schedule}
+                      weatherCache={data.weatherCache}
+                      replanBusy={data.replanBusy}
+                      onReplan14Days={handleReplan14Days}
+                      onCompleteTask={handleCompleteCareTask}
+                      onSnoozeTask={handleRescheduleWithUndo}
+                      onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                      onViewPlant={handleOpenPlant}
+                    />
+                  </Suspense>
                 </TabErrorBoundary>
               )}
 
@@ -1583,15 +1734,17 @@ export default function App() {
                   resetKey="assistant"
                   onRetry={() => void data.refreshPlants()}
                 >
-                  <PlantAssistantView
-                    language={language}
-                    plants={data.plants}
-                    careProfiles={data.careProfiles}
-                    tasks={data.tasks}
-                    healthHistory={data.healthHistory}
-                    plantScans={data.plantScans}
-                    onNavigateVoiceIntent={(target) => handleNavigate(target)}
-                  />
+                  <Suspense fallback={<TabLoadingFallback language={language} />}>
+                    <PlantAssistantView
+                      language={language}
+                      plants={data.plants}
+                      careProfiles={data.careProfiles}
+                      tasks={data.tasks}
+                      healthHistory={data.healthHistory}
+                      plantScans={data.plantScans}
+                      onNavigateVoiceIntent={(target) => handleNavigate(target)}
+                    />
+                  </Suspense>
                 </TabErrorBoundary>
               )}
 
@@ -1602,27 +1755,31 @@ export default function App() {
                   resetKey="settings"
                   onRetry={() => void data.refreshPlants()}
                 >
-                  <SettingsSecurityView
-                    user={data.user}
-                    profile={data.profile}
-                    profileRow={data.profileRow}
-                    ownerName={data.ownerName}
-                    dueTodayPlants={data.dueTodayPlants}
-                    todayStr={data.todayYYYYMMDD}
-                    language={language}
-                    theme={theme}
-                    schedule={data.schedule}
-                    onSaveOwnerName={data.saveOwnerName}
-                    onChangeLanguage={handleLanguageChange}
-                    onChangeTheme={handleThemeChange}
-                    onSaveRoutine={data.saveRoutine}
-                    onSaveCaretaker={data.saveCaretakerDetails}
-                    onRemoveCaretaker={data.removeCaretakerDetails}
-                    onExportData={data.exportPersonalData}
-                    onDeleteAccount={data.deleteMyAccount}
-                    onSignOut={data.signOut}
-                    onSignOutAll={data.signOutAll}
-                  />
+                  <Suspense fallback={<TabLoadingFallback language={language} />}>
+                    <SettingsSecurityView
+                      user={data.user}
+                      profile={data.profile}
+                      profileRow={data.profileRow}
+                      ownerName={data.ownerName}
+                      dueTodayPlants={data.dueTodayPlants}
+                      todayStr={data.todayYYYYMMDD}
+                      language={language}
+                      theme={theme}
+                      schedule={data.schedule}
+                      tasks={data.tasks}
+                      vacationMode={game.streak.vacationMode}
+                      onSaveOwnerName={data.saveOwnerName}
+                      onChangeLanguage={handleLanguageChange}
+                      onChangeTheme={handleThemeChange}
+                      onSaveRoutine={data.saveRoutine}
+                      onSaveCaretaker={data.saveCaretakerDetails}
+                      onRemoveCaretaker={data.removeCaretakerDetails}
+                      onExportData={data.exportPersonalData}
+                      onDeleteAccount={data.deleteMyAccount}
+                      onSignOut={data.signOut}
+                      onSignOutAll={data.signOutAll}
+                    />
+                  </Suspense>
                 </TabErrorBoundary>
               )}
             </>
@@ -1672,51 +1829,67 @@ export default function App() {
         })}
       </nav>
 
-      <VoiceAssistantModal
-        open={voiceModalOpen}
-        onClose={() => setVoiceModalOpen(false)}
-        language={language}
-        plants={data.plants}
-        careProfiles={data.careProfiles}
-        tasks={data.tasks}
-        healthHistory={data.healthHistory}
-        plantScans={data.plantScans}
-      />
+      {voiceModalOpen && (
+        <Suspense fallback={null}>
+          <VoiceAssistantModal
+            open={voiceModalOpen}
+            onClose={() => setVoiceModalOpen(false)}
+            language={language}
+            plants={data.plants}
+            careProfiles={data.careProfiles}
+            tasks={data.tasks}
+            healthHistory={data.healthHistory}
+            plantScans={data.plantScans}
+          />
+        </Suspense>
+      )}
 
-      <PlantHelperDrawer
-        open={helperDrawerOpen}
-        onClose={() => setHelperDrawerOpen(false)}
-        language={language}
-        plants={data.plants}
-        careProfiles={data.careProfiles}
-        tasks={data.tasks}
-        healthHistory={data.healthHistory}
-        plantScans={data.plantScans}
-        onNavigateVoiceIntent={(target) => handleNavigate(target)}
-      />
+      {helperDrawerOpen && (
+        <Suspense fallback={null}>
+          <PlantHelperDrawer
+            open={helperDrawerOpen}
+            onClose={() => setHelperDrawerOpen(false)}
+            language={language}
+            plants={data.plants}
+            careProfiles={data.careProfiles}
+            tasks={data.tasks}
+            healthHistory={data.healthHistory}
+            plantScans={data.plantScans}
+            onNavigateVoiceIntent={(target) => handleNavigate(target)}
+          />
+        </Suspense>
+      )}
 
-      <GameProgressSheet
-        open={progressSheetOpen}
-        onClose={() => setProgressSheetOpen(false)}
-        language={language}
-        levelInfo={game.levelInfo}
-        coins={game.coins}
-        streak={game.streak}
-        badges={game.badges}
-        weeklyRecap={game.weeklyRecap}
-        unlockedCosmetics={game.state.unlockedCosmetics}
-        equippedTheme={game.equippedTheme}
-        equippedFrame={game.equippedFrame}
-        equippedSoundPack={game.equippedSoundPack}
-        onToggleVacationMode={game.toggleVacationMode}
-        onSelectOrUnlockCosmetic={game.selectOrUnlockCosmetic}
-      />
+      {progressSheetOpen && (
+        <Suspense fallback={null}>
+          <GameProgressSheet
+            open={progressSheetOpen}
+            onClose={() => setProgressSheetOpen(false)}
+            language={language}
+            levelInfo={game.levelInfo}
+            coins={game.coins}
+            streak={game.streak}
+            badges={game.badges}
+            weeklyRecap={game.weeklyRecap}
+            unlockedCosmetics={game.state.unlockedCosmetics}
+            equippedTheme={game.equippedTheme}
+            equippedFrame={game.equippedFrame}
+            equippedSoundPack={game.equippedSoundPack}
+            onToggleVacationMode={game.toggleVacationMode}
+            onSelectOrUnlockCosmetic={game.selectOrUnlockCosmetic}
+          />
+        </Suspense>
+      )}
 
-      <LevelUpModal
-        level={levelUpModalLevel}
-        language={language}
-        onClose={() => setLevelUpModalLevel(null)}
-      />
+      {levelUpModalLevel !== null && (
+        <Suspense fallback={null}>
+          <LevelUpModal
+            level={levelUpModalLevel}
+            language={language}
+            onClose={() => setLevelUpModalLevel(null)}
+          />
+        </Suspense>
+      )}
 
       {victoryConfettiActive && (
         <Suspense fallback={null}>

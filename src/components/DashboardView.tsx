@@ -22,6 +22,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import { sanitizeClientErrorMessage } from '../lib/apiClient';
 import { getDisplayCommonName } from '../lib/botanicalPlainLanguage';
+import { play } from '../lib/sound';
 import {
   type CareCardState,
   getWateringCountdown,
@@ -38,20 +39,29 @@ import {
 import { formatDateTime12h, formatTime12h } from '../lib/timeFormat';
 import type { SupabasePlantRow, SupabaseProfileRow } from '../lib/supabase';
 import type {
+  BadgeStatus,
+  SpeciesStamp,
+  StampFrameId,
+  StreakSummary,
+  WeeklyRecapSummary,
+} from '../lib/gameEngine';
+import type {
   CareTask,
   Plant,
   PlantCareProfile,
   PlantHealthEntry,
   SupportedLanguage,
+  TaskHistoryEntry,
   UserSchedule,
   WeatherAdjustmentRecord,
   WeatherCacheEntry,
 } from '../types';
+import { BadgesGrid } from './BadgesGrid';
 import { CareCardTracker } from './CareCardTracker';
 import { EmergencyCaretakerPanel } from './EmergencyCaretakerPanel';
-import { LiveWeatherRadarWidget } from './LiveWeatherRadarWidget';
 import { PlantImage } from './PlantImage';
 import { PostageStampPlantCard } from './PostageStampPlantCard';
+import { WeeklyRecapCard } from './WeeklyRecapCard';
 import type { PlantImageCacheMeta } from '../hooks/useSupabasePlantify';
 
 interface DashboardViewProps {
@@ -63,12 +73,21 @@ interface DashboardViewProps {
   ownerName?: string;
   showOwnerNamePrompt?: boolean;
   careProfiles: Record<string, PlantCareProfile>;
+  careLogs?: TaskHistoryEntry[];
   healthHistory?: PlantHealthEntry[];
   tasks: CareTask[];
   schedule: UserSchedule | null;
   todayStr: string;
   careCard: CareCardState;
-  recentCoinBurst: { id: number; coins: number; completedCard: boolean } | null;
+  recentCoinBurst: { id: number; coins: number; xp?: number; completedCard: boolean } | null;
+  goalStampsCurrent?: number;
+  completedAlbums?: number;
+  coins?: number;
+  streak?: StreakSummary;
+  speciesStamps?: SpeciesStamp[];
+  badges?: BadgeStatus[];
+  weeklyRecap?: WeeklyRecapSummary;
+  stampFrame?: StampFrameId;
   weatherCache?: WeatherCacheEntry | null;
   weatherBusy?: boolean;
   weatherError?: string | null;
@@ -83,6 +102,7 @@ interface DashboardViewProps {
   onDismissOwnerNamePrompt?: () => void;
   onOpenVoiceHelper?: () => void;
   onOpenPlantHelperDrawer?: () => void;
+  onOpenProgressSheet?: () => void;
   onCachePlantImage?: (plantId: string, imageUrl: string, meta?: PlantImageCacheMeta) => void;
   onOpenCatalog?: () => void;
   onNavigate: (view: 'dashboard' | 'plants' | 'identify' | 'planner' | 'calendar' | 'assistant' | 'settings') => void;
@@ -92,6 +112,7 @@ interface DashboardViewProps {
   onReassignRoom: (plantId: string, nextRoomLabel: string) => void;
   onSaveCaretaker: (caretakerName: string, caretakerPhone: string) => Promise<unknown>;
   onRemoveCaretaker?: () => Promise<unknown>;
+  onCaretakerUpdateSent?: () => void;
 }
 
 function WeatherConditionIcon({ code, className }: { code: number; className?: string }) {
@@ -136,12 +157,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   ownerName = '',
   showOwnerNamePrompt = false,
   careProfiles,
+  careLogs = [],
   healthHistory = [],
   tasks,
   schedule,
   todayStr,
   careCard,
   recentCoinBurst,
+  goalStampsCurrent,
+  completedAlbums,
+  coins,
+  streak,
+  speciesStamps = [],
+  badges = [],
+  weeklyRecap,
+  stampFrame = 'classic_perforated',
   weatherCache,
   weatherBusy = false,
   weatherError,
@@ -151,11 +181,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   dataError,
   onRetryLoad,
   onRefreshWeather,
-  onChangeLanguage,
+  onChangeLanguage: _onChangeLanguage,
   onSaveOwnerName,
   onDismissOwnerNamePrompt,
   onOpenVoiceHelper,
   onOpenPlantHelperDrawer,
+  onOpenProgressSheet,
   onCachePlantImage,
   onOpenCatalog,
   onNavigate,
@@ -165,22 +196,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onReassignRoom,
   onSaveCaretaker,
   onRemoveCaretaker,
+  onCaretakerUpdateSent,
 }) => {
   const { t } = useTranslation();
   const isHi = language === 'hi';
   const reduceMotion = useReducedMotion();
 
+  const [activeSubTab, setActiveSubTab] = useState<'my_plants' | 'stamp_album'>('my_plants');
   const [cityInput, setCityInput] = useState(homeCity);
   const [showWeatherForm, setShowWeatherForm] = useState(false);
   const [weatherAlertOpen, setWeatherAlertOpen] = useState(false);
   const [promptNameInput, setPromptNameInput] = useState('');
   const [promptBusy, setPromptBusy] = useState(false);
   const [promptError, setPromptError] = useState<string | null>(null);
-  const [activeRoom, setActiveRoom] = useState<RoomFilterId>('all');
-  const [filteringSkeleton, setFilteringSkeleton] = useState(false);
+  const [activeRoom, setActiveRoom] = useState<string>('all');
   const [wateringId, setWateringId] = useState<string | null>(null);
   const [draggingPlantId, setDraggingPlantId] = useState<string | null>(null);
-  const [dropHoverRoom, setDropHoverRoom] = useState<RoomFilterId | null>(null);
+  const [dropHoverRoom, setDropHoverRoom] = useState<string | null>(null);
   const [roomMovedNotice, setRoomMovedNotice] = useState<string | null>(null);
 
   const today = todayStr || formatLocalDate(new Date(), schedule?.timezone);
@@ -205,47 +237,98 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .filter((item) => item.countdown.status === 'overdue' || item.countdown.status === 'due_today');
   }, [language, plantRows, plants, tasks, today]);
 
-  const filteredPlants = useMemo(
-    () => plants.filter((p) => matchesRoomFilter(p.confirmedLocation, activeRoom)),
-    [activeRoom, plants],
-  );
+  // Derive real room filter chips from the user's actual plants (plus drop targets while dragging)
+  const roomChips = useMemo(() => {
+    const chips: Array<{
+      id: string;
+      labelEn: string;
+      labelHi: string;
+      count: number;
+      presetId?: RoomFilterId;
+      rawRoomName?: string;
+    }> = [
+      {
+        id: 'all',
+        labelEn: 'All',
+        labelHi: 'सभी',
+        count: plants.length,
+        presetId: 'all',
+      },
+    ];
 
-  const roomCounts = useMemo(() => {
-    const map: Record<RoomFilterId, number> = {
-      all: plants.length,
-      balcony: 0,
-      bathroom: 0,
-      bedroom: 0,
-      hallway: 0,
-      kitchen: 0,
-      living_room: 0,
-    };
+    const presetCounts = new Map<RoomFilterId, number>();
+    const customRoomCounts = new Map<string, number>();
+
     for (const p of plants) {
-      for (const opt of ROOM_FILTER_OPTIONS) {
-        if (opt.id !== 'all' && matchesRoomFilter(p.confirmedLocation, opt.id)) {
-          map[opt.id] += 1;
-        }
+      const loc = (p.confirmedLocation || '').trim();
+      if (!loc) continue;
+      const matchedPreset = ROOM_FILTER_OPTIONS.find(
+        (opt) => opt.id !== 'all' && matchesRoomFilter(loc, opt.id),
+      );
+      if (matchedPreset) {
+        presetCounts.set(matchedPreset.id, (presetCounts.get(matchedPreset.id) || 0) + 1);
+      } else {
+        customRoomCounts.set(loc, (customRoomCounts.get(loc) || 0) + 1);
       }
     }
-    return map;
-  }, [plants]);
 
-  const handleSelectRoomFilter = (roomId: RoomFilterId) => {
+    for (const opt of ROOM_FILTER_OPTIONS) {
+      if (opt.id === 'all') continue;
+      const count = presetCounts.get(opt.id) || 0;
+      // Show rooms the user actually has plants in (or all targets while dragging to reassign)
+      if (count > 0 || draggingPlantId) {
+        chips.push({
+          id: opt.id,
+          labelEn: opt.labelEn,
+          labelHi: opt.labelHi,
+          count,
+          presetId: opt.id,
+        });
+      }
+    }
+
+    for (const [roomName, count] of customRoomCounts.entries()) {
+      chips.push({
+        id: `custom:${roomName}`,
+        labelEn: roomName,
+        labelHi: roomName,
+        count,
+        rawRoomName: roomName,
+      });
+    }
+
+    return chips;
+  }, [draggingPlantId, plants]);
+
+  const filteredPlants = useMemo(() => {
+    if (activeRoom === 'all') return plants;
+    if (activeRoom.startsWith('custom:')) {
+      const target = activeRoom.slice('custom:'.length).toLowerCase();
+      return plants.filter((p) => (p.confirmedLocation || '').trim().toLowerCase() === target);
+    }
+    return plants.filter((p) => matchesRoomFilter(p.confirmedLocation, activeRoom as RoomFilterId));
+  }, [activeRoom, plants]);
+
+  const handleSelectRoomFilter = (roomId: string) => {
     if (roomId === activeRoom) return;
     setActiveRoom(roomId);
-    setFilteringSkeleton(true);
-    window.setTimeout(() => setFilteringSkeleton(false), 180);
   };
 
-  const handleDropPlantOnRoom = (e: React.DragEvent, targetRoom: RoomFilterId) => {
+  const handleDropPlantOnRoom = (e: React.DragEvent, targetRoomId: string) => {
     e.preventDefault();
     setDropHoverRoom(null);
-    if (targetRoom === 'all') return;
+    if (targetRoomId === 'all') return;
     const droppedPlantId = e.dataTransfer.getData('text/plain') || draggingPlantId;
     if (!droppedPlantId) return;
-    const roomMeta = ROOM_FILTER_OPTIONS.find((r) => r.id === targetRoom);
-    const nextLocation = roomFilterToDefaultLocation(targetRoom);
+    const isCustom = targetRoomId.startsWith('custom:');
+    const roomMeta = isCustom
+      ? null
+      : ROOM_FILTER_OPTIONS.find((r) => r.id === (targetRoomId as RoomFilterId));
+    const nextLocation = isCustom
+      ? targetRoomId.slice('custom:'.length)
+      : roomFilterToDefaultLocation(targetRoomId as RoomFilterId);
     onReassignRoom(droppedPlantId, nextLocation);
+    play('stamp');
     const plantObj = plants.find((p) => p.id === droppedPlantId);
     const plantLabel = plantObj
       ? getDisplayCommonName(plantObj.localizedCommonName || plantObj.commonName, plantObj.scientificName, language)
@@ -302,7 +385,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
+      {/* Plants Tab Segmented Control: My plants | Stamp album */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          data-testid="plants-tab-segmented"
+          aria-label={isHi ? 'पौधे और स्टैम्प एल्बम दृश्य' : 'Plants and Stamp Album view'}
+          className="inline-grid grid-cols-2 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 w-full sm:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'my_plants'}
+            onClick={() => setActiveSubTab('my_plants')}
+            className={`rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
+              activeSubTab === 'my_plants'
+                ? 'bg-[#123524] text-[#F7F3E8]'
+                : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#123524] dark:hover:text-[#F3EFE6]'
+            }`}
+          >
+            {isHi ? 'मेरे पौधे' : 'My plants'}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSubTab === 'stamp_album'}
+            onClick={() => setActiveSubTab('stamp_album')}
+            className={`rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors inline-flex items-center justify-center gap-1.5 ${
+              activeSubTab === 'stamp_album'
+                ? 'bg-[#123524] text-[#F7F3E8]'
+                : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#123524] dark:hover:text-[#F3EFE6]'
+            }`}
+          >
+            <span>{isHi ? 'स्टैम्प एल्बम' : 'Stamp album'}</span>
+            <span
+              className={`font-mono-tabular text-[10px] rounded-md px-1.5 py-0.5 ${
+                activeSubTab === 'stamp_album'
+                  ? 'bg-white/20 text-[#F7F3E8]'
+                  : 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#A9CBB2]'
+              }`}
+            >
+              {typeof goalStampsCurrent === 'number' ? goalStampsCurrent : careCard.stamps}/12
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {onOpenCatalog && (
+            <button
+              type="button"
+              onClick={onOpenCatalog}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]/60 min-h-[48px]"
+            >
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span>{isHi ? `कैटलॉग (${catalogCount}+)` : `Catalog (${catalogCount}+)`}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Friendly Error Retry Banner */}
       {dataError && (
         <div
@@ -330,12 +472,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* 1. Greeting Header + Quick Action Bar */}
-      <section className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-3.5">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
+      {/* 1. Compact Greeting Header with Owner Name + Quick Actions */}
+      <section className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#526057] dark:text-[#9BB39E]">
-              <span data-testid="dashboard-owner-greeting">
+              <span data-testid="dashboard-owner-greeting" className="font-semibold text-[#123524] dark:text-[#D9E5DC]">
                 {ownerName.trim()
                   ? isHi
                     ? `नमस्ते, ${ownerName.trim()}`
@@ -354,7 +496,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   onClick={() => setWeatherAlertOpen((v) => !v)}
                   aria-expanded={weatherAlertOpen}
                   data-testid="dashboard-weather-alert-badge"
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold min-h-[32px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold min-h-[36px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
                     headerWeatherAlert.hasExtremeHeat && !headerWeatherAlert.hasHeavyRain
                       ? 'border-[#C26A4A]/50 bg-[#FDF2EE] dark:bg-[#3A211A] text-[#9A3412] dark:text-[#FCA5A5]'
                       : 'border-[#B45309]/40 bg-[#FEF6E7] dark:bg-[#2E2414] text-[#8F530B] dark:text-[#FCD34D]'
@@ -369,7 +511,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
               )}
             </div>
-            <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#123524] dark:text-[#F3EFE6] leading-tight">
+            <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#123524] dark:text-[#F3EFE6] leading-tight">
               {ownerName.trim()
                 ? isHi
                   ? `${ownerName.trim()} का बोटैनिकल संग्रह`
@@ -378,80 +520,44 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 ? 'आपके बगीचे की रोज़ाना देखभाल'
                 : 'Your Botanical Stamp Collection'}
             </h1>
-            <p className="text-xs sm:text-sm text-[#526057] dark:text-[#B9C5BD] max-w-2xl">
-              {isHi
-                ? 'सरल सामान्य नाम, समय पर पानी देने का अलर्ट, और आवाज़ व फोटो से तुरंत मदद।'
-                : 'Everyday plant names first, gentle watering countdowns, and instant camera or voice guidance.'}
-            </p>
           </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <motion.button
-            type="button"
-            whileTap={reduceMotion ? undefined : { scale: 0.95 }}
-            onClick={() => onNavigate('identify')}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] transition-colors min-h-[44px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] focus-visible:ring-offset-2"
-          >
-            <Camera className="w-4 h-4 shrink-0" />
-            <span>{isHi ? 'पौधा स्कैन करें' : 'Scan Plant'}</span>
-          </motion.button>
-
-          <motion.button
-            type="button"
-            whileTap={reduceMotion ? undefined : { scale: 0.95 }}
-            onClick={() => {
-              if (onOpenPlantHelperDrawer) onOpenPlantHelperDrawer();
-              else onNavigate('assistant');
-            }}
-            className="inline-flex items-center gap-2 rounded-xl border border-[#123524]/25 dark:border-[#9BB39E]/30 bg-[#E4EAD9] dark:bg-[#223028] px-4 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#d8e2c9] dark:hover:bg-[#2a3b31] transition-colors min-h-[44px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
-          >
-            <MessageCircle className="w-4 h-4 shrink-0" />
-            <span>{isHi ? 'पौधा सहायक से पूछें' : 'Ask Plant Helper'}</span>
-          </motion.button>
-
-          {onOpenVoiceHelper && (
+          <div className="flex flex-wrap items-center gap-2">
             <motion.button
               type="button"
               whileTap={reduceMotion ? undefined : { scale: 0.95 }}
-              onClick={onOpenVoiceHelper}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#efe9d8] min-h-[44px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+              onClick={() => onNavigate('identify')}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] transition-colors min-h-[48px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] focus-visible:ring-offset-2"
             >
-              <Volume2 className="w-3.5 h-3.5 shrink-0" />
-              <span>{isHi ? 'सुनें' : 'Voice'}</span>
+              <Camera className="w-4 h-4 shrink-0" />
+              <span>{isHi ? 'पौधा स्कैन करें' : 'Scan Plant'}</span>
             </motion.button>
-          )}
 
-          {onChangeLanguage && (
-            <div
-              role="group"
-              aria-label={isHi ? 'भाषा चुनें' : 'Switch language'}
-              className="hidden sm:inline-flex items-center rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-0.5 min-h-[44px]"
+            <motion.button
+              type="button"
+              whileTap={reduceMotion ? undefined : { scale: 0.95 }}
+              onClick={() => {
+                if (onOpenPlantHelperDrawer) onOpenPlantHelperDrawer();
+                else onNavigate('assistant');
+              }}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#123524]/25 dark:border-[#9BB39E]/30 bg-[#E4EAD9] dark:bg-[#223028] px-4 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#d8e2c9] dark:hover:bg-[#2a3b31] transition-colors min-h-[48px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
             >
-              <button
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span>{isHi ? 'पौधा सहायक' : 'Plant Helper'}</span>
+            </motion.button>
+
+            {onOpenVoiceHelper && (
+              <motion.button
                 type="button"
-                onClick={() => onChangeLanguage('en')}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
-                  language === 'en'
-                    ? 'bg-[#123524] text-[#F7F3E8]'
-                    : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923]'
-                }`}
+                whileTap={reduceMotion ? undefined : { scale: 0.95 }}
+                onClick={onOpenVoiceHelper}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3.5 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#efe9d8] min-h-[48px] whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
               >
-                EN
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeLanguage('hi')}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors min-h-[36px] ${
-                  language === 'hi'
-                    ? 'bg-[#123524] text-[#F7F3E8]'
-                    : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923]'
-                }`}
-              >
-                हिन्दी
-              </button>
-            </div>
-          )}
-        </div>
+                <Volume2 className="w-4 h-4 shrink-0" />
+                <span>{isHi ? 'सुनें' : 'Voice'}</span>
+              </motion.button>
+            )}
+          </div>
         </div>
 
         {headerWeatherAlert.active && weatherAlertOpen && (
@@ -466,7 +572,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('planner')}
-              className="self-start sm:self-center shrink-0 rounded-xl bg-[#123524] px-3.5 py-2 text-xs font-semibold text-[#F7F3E8] min-h-[38px]"
+              className="self-start sm:self-center shrink-0 rounded-xl bg-[#123524] px-3.5 py-2 text-xs font-semibold text-[#F7F3E8] min-h-[48px]"
             >
               {isHi ? 'आज की योजना देखें' : 'Review Today Plan'}
             </button>
@@ -481,12 +587,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               setPromptError(null);
               const trimmed = promptNameInput.trim();
               if (!trimmed) {
+                play('error');
                 setPromptError(isHi ? 'कृपया अपना नाम लिखें।' : 'Please enter your name.');
                 return;
               }
               setPromptBusy(true);
               void onSaveOwnerName(trimmed)
+                .then(() => {
+                  play('taskDone');
+                })
                 .catch((err) => {
+                  play('error');
                   setPromptError(err instanceof Error ? err.message : 'Unable to save your name.');
                 })
                 .finally(() => setPromptBusy(false));
@@ -575,7 +686,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 type="button"
                 onClick={handleUseBrowserGps}
                 disabled={weatherBusy}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white/80 dark:bg-[#1D190C] px-3 py-1.5 text-xs font-semibold text-[#3D2E06] dark:text-[#F6DC8C] hover:bg-white min-h-[44px] sm:min-h-[36px]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/80 dark:bg-[#1D190C] px-3.5 py-2 text-xs font-semibold text-[#3D2E06] dark:text-[#F6DC8C] hover:bg-white min-h-[48px]"
               >
                 <Compass className="w-3.5 h-3.5" />
                 <span>GPS</span>
@@ -583,7 +694,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowWeatherForm((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white/80 dark:bg-[#1D190C] px-3 py-1.5 text-xs font-semibold text-[#3D2E06] dark:text-[#F6DC8C] hover:bg-white min-h-[44px] sm:min-h-[36px]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white/80 dark:bg-[#1D190C] px-3.5 py-2 text-xs font-semibold text-[#3D2E06] dark:text-[#F6DC8C] hover:bg-white min-h-[48px]"
               >
                 <span>{weatherCache ? (isHi ? 'शहर बदलें' : 'City') : isHi ? 'शहर चुनें' : 'Set city'}</span>
               </button>
@@ -593,9 +704,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   disabled={weatherBusy}
                   onClick={() => void onRefreshWeather({ forceRefresh: true })}
                   aria-label={isHi ? 'मौसम रिफ्रेश करें' : 'Refresh weather'}
-                  className="inline-flex items-center justify-center rounded-xl bg-[#123524] px-2.5 py-1.5 text-xs font-semibold text-[#F7F3E8] min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px]"
+                  className="inline-flex items-center justify-center rounded-xl bg-[#123524] px-3 py-2 text-xs font-semibold text-[#F7F3E8] min-h-[48px] min-w-[48px]"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${weatherBusy ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`w-4 h-4 ${weatherBusy ? 'animate-spin' : ''}`} />
                 </button>
               )}
             </div>
@@ -612,12 +723,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               value={cityInput}
               onChange={(e) => setCityInput(e.target.value)}
               placeholder={isHi ? 'शहर का नाम (जैसे बेंगलुरु, दिल्ली, मुंबई)' : 'Enter city name (e.g. Bengaluru, Mumbai, Pune)'}
-              className="flex-1 min-w-0 rounded-xl border border-[#D4BC6A] bg-white/95 dark:bg-[#1D190C] px-3 py-2 text-sm sm:text-xs text-[#1D2923] dark:text-[#F3EFE6] min-h-[44px] sm:min-h-[36px]"
+              className="flex-1 min-w-0 rounded-xl border border-[#D4BC6A] bg-white/95 dark:bg-[#1D190C] px-3.5 py-2 text-sm sm:text-xs text-[#1D2923] dark:text-[#F3EFE6] min-h-[48px]"
             />
             <button
               type="submit"
               disabled={weatherBusy || !cityInput.trim()}
-              className="rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] min-h-[44px] sm:min-h-[36px] disabled:opacity-60"
+              className="rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] min-h-[48px] disabled:opacity-60"
             >
               {weatherBusy ? (isHi ? 'लोड हो रहा है...' : 'Updating...') : isHi ? 'सहेजें' : 'Update Weather'}
             </button>
@@ -645,25 +756,250 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </section>
 
-      {/* 2b. Dedicated Live Weather Radar & Real-Time Storm / Humidity Alerts */}
-      <LiveWeatherRadarWidget
-        language={language}
-        weatherCache={weatherCache}
-        weatherBusy={weatherBusy}
-        plants={plants}
-        onRefreshWeather={onRefreshWeather}
-        onRequestGps={handleUseBrowserGps}
-        onOpenCityPicker={() => setShowWeatherForm(true)}
-      />
+      {/* Stamp Album Tab View */}
+      {activeSubTab === 'stamp_album' ? (
+        <div className="space-y-6" data-testid="stamp-album-panel">
+          <CareCardTracker
+            careCard={careCard}
+            language={language}
+            recentCoinBurst={recentCoinBurst}
+            goalStampsCurrent={goalStampsCurrent}
+            completedAlbums={completedAlbums}
+            coinsOverride={coins}
+            streak={streak}
+          />
 
-      {/* 3. Care Card (12 Stamps + Coins) */}
-      <CareCardTracker
-        careCard={careCard}
-        language={language}
-        recentCoinBurst={recentCoinBurst}
-      />
+          {/* Collectible Species Discovery Stamps (from Camera Identifications) */}
+          <section
+            data-testid="species-stamps-section"
+            className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-semibold text-[#123524] dark:text-[#F3EFE6]">
+                  {isHi ? 'कैमरा से खोजी गई प्रजातियों के स्टैम्प' : 'Discovered Species Stamps'}
+                </h2>
+                <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                  {isHi
+                    ? `कैमरे से पहचानी गई हर नई प्रजाति पर एक संग्रहणीय डाक टिकट · ${speciesStamps.length} प्रजातियाँ अर्जित`
+                    : `Collect a botanical stamp for every new species identified by camera · ${speciesStamps.length} collected`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenProgressSheet && (
+                  <button
+                    type="button"
+                    onClick={onOpenProgressSheet}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3.5 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] min-h-[48px]"
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>{isHi ? 'कॉस्मेटिक शॉप' : 'Cosmetics & Levels'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('identify')}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px]"
+                >
+                  <Camera className="w-4 h-4 shrink-0" />
+                  <span>{isHi ? 'नई प्रजाति स्कैन करें' : 'Scan new species'}</span>
+                </button>
+              </div>
+            </div>
 
-      {/* 4. Needs Care Now Banner */}
+            {speciesStamps.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-6 text-center space-y-2.5">
+                <p className="text-sm font-medium text-[#123524] dark:text-[#F3EFE6]">
+                  {isHi
+                    ? 'अपना पहला प्रजाति स्टैम्प पाने के लिए किसी पौधे को स्कैन करें!'
+                    : 'Scan a plant with your camera to mint your first species stamp!'}
+                </p>
+                <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                  {isHi
+                    ? 'हर नई प्रजाति पहचानने पर +20 XP और एक दुर्लभ डाक टिकट मिलता है।'
+                    : 'Every new plant species identified earns +20 XP and a collectible stamp.'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+                {speciesStamps.map((sp) => (
+                  <div key={sp.speciesKey} className="stamp-card-perforated">
+                    <div className="rounded-lg bg-[#E4EAD9] dark:bg-[#1C2922] border border-[#CBD5BC] dark:border-[#2C3E34] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono-tabular font-semibold text-[#123524]/80 dark:text-[#B9CEBE]">
+                        <span className="truncate">{isHi ? 'खोज' : 'FOUND'}</span>
+                        <span>{sp.discoveredDate || today}</span>
+                      </div>
+                      <div className="h-24 rounded-lg overflow-hidden border border-white dark:border-[#2B3B32] bg-white dark:bg-[#111714]">
+                        <PlantImage
+                          commonName={sp.commonName}
+                          scientificName={sp.scientificName}
+                          userPhotoUrl={
+                            sp.photoUrl &&
+                            (sp.photoUrl.startsWith('data:image/') ||
+                              sp.photoUrl.includes('/storage/') ||
+                              sp.photoUrl.startsWith('storage://'))
+                              ? sp.photoUrl
+                              : undefined
+                          }
+                          catalogImageUrl={
+                            sp.photoUrl &&
+                            !(
+                              sp.photoUrl.startsWith('data:image/') ||
+                              sp.photoUrl.includes('/storage/') ||
+                              sp.photoUrl.startsWith('storage://')
+                            )
+                              ? sp.photoUrl
+                              : undefined
+                          }
+                          category={sp.category}
+                          alt={sp.commonName}
+                          aspectClassName="h-full w-full"
+                          className="h-full w-full"
+                          imgClassName="h-full w-full object-cover"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="font-display text-xs font-semibold text-[#123524] dark:text-[#F3EFE6] truncate">
+                          {sp.commonName}
+                        </p>
+                        {sp.scientificName && (
+                          <p className="text-[10px] italic text-[#355342] dark:text-[#A9CBB2] truncate">
+                            {sp.scientificName}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 7-Day Weekly Recap Card */}
+          {weeklyRecap && streak && (
+            <WeeklyRecapCard recap={weeklyRecap} streak={streak} language={language} />
+          )}
+
+          {/* Badges Grid */}
+          {badges.length > 0 && (
+            <section className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg sm:text-xl font-semibold text-[#123524] dark:text-[#F3EFE6]">
+                    {isHi ? 'बगीचा बैज' : 'Garden Badges'}
+                  </h2>
+                  <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                    {isHi
+                      ? `${badges.filter((b) => b.unlocked).length} / ${badges.length} बैज अर्जित`
+                      : `${badges.filter((b) => b.unlocked).length} of ${badges.length} badges earned`}
+                  </p>
+                </div>
+              </div>
+              <BadgesGrid badges={badges} language={language} />
+            </section>
+          )}
+
+          <section className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-semibold text-[#123524] dark:text-[#F3EFE6]">
+                  {isHi ? 'मेरा बोटैनिकल स्टैम्प एल्बम' : 'Botanical Stamp Album'}
+                </h2>
+                <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                  {isHi
+                    ? `${plants.length} पौधों के डाक टिकट · किसी भी स्टैम्प पर टैप कर पूरा विवरण देखें।`
+                    : `${plants.length} collected plant stamps · tap any stamp to inspect its full care ledger.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('identify')}
+                className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px]"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{isHi ? 'नया पौधा स्कैन करें' : 'Scan new plant'}</span>
+              </button>
+            </div>
+
+            {plants.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-8 text-center space-y-3">
+                <p className="text-sm font-medium text-[#123524] dark:text-[#F3EFE6]">
+                  {isHi ? 'आपका स्टैम्प एल्बम अभी खाली है।' : 'Your stamp album is ready for its first plant.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenCatalog) onOpenCatalog();
+                    else onNavigate('identify');
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] min-h-[48px]"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{isHi ? 'पहला पौधा जोड़ें' : 'Add your first plant'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {plants.map((p) => {
+                  const name = getDisplayCommonName(
+                    p.localizedCommonName || p.commonName,
+                    p.scientificName,
+                    language,
+                  );
+                  const photoSrc = p.photoDataUrl;
+                  const isUserPhoto =
+                    Boolean(photoSrc) &&
+                    (photoSrc!.startsWith('data:image/') ||
+                      photoSrc!.includes('/storage/') ||
+                      photoSrc!.startsWith('storage://'));
+                  return (
+                    <button
+                      key={`album-${p.id}`}
+                      type="button"
+                      onClick={() => onOpenPlant(p.id)}
+                      className="stamp-card-interactive text-left w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl"
+                    >
+                      <div className="stamp-card-perforated">
+                        <div className="rounded-lg bg-[#E4EAD9] dark:bg-[#1C2922] border border-[#CBD5BC] dark:border-[#2C3E34] p-3 space-y-2.5">
+                          <div className="flex items-center justify-between text-[10px] font-mono-tabular font-semibold uppercase text-[#123524]/80 dark:text-[#B9CEBE]">
+                            <span>{p.lastWateredDate || today}</span>
+                            <span className="truncate max-w-[120px]">{p.confirmedLocation}</span>
+                          </div>
+                          <div className="rounded-lg overflow-hidden border-2 border-white dark:border-[#2B3B32] h-32 bg-white dark:bg-[#111714]">
+                            <PlantImage
+                              commonName={name}
+                              scientificName={p.scientificName}
+                              userPhotoUrl={isUserPhoto ? photoSrc : undefined}
+                              catalogImageUrl={!isUserPhoto ? photoSrc : undefined}
+                              category={p.plantCategory}
+                              alt={name}
+                              aspectClassName="h-full w-full"
+                              className="h-full w-full"
+                              imgClassName="h-full w-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-display text-base font-semibold text-[#123524] dark:text-[#F3EFE6] truncate">
+                              {name}
+                            </p>
+                            {p.scientificName && p.scientificName !== 'Species undetermined' && (
+                              <p className="text-[11px] italic text-[#355342] dark:text-[#A9CBB2] truncate">
+                                {p.scientificName}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        <>
+          {/* 3. Needs Care Now Banner */}
       <section
         aria-label={isHi ? 'अभी पानी की ज़रूरत वाले पौधे' : 'Needs Care Now'}
         className={`rounded-2xl border p-4 sm:p-5 space-y-3 ${
@@ -733,12 +1069,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </button>
                 <motion.button
                   type="button"
+                  data-sound="none"
                   whileTap={reduceMotion ? undefined : { scale: 0.94 }}
                   disabled={wateringId === plant.id}
                   onClick={() => void handleWater(plant.id, displayName)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#123524] px-3 py-2 text-xs sm:text-[11px] font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] disabled:opacity-60 min-h-[44px] sm:min-h-[36px] shrink-0"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-3.5 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] disabled:opacity-60 min-h-[48px] shrink-0"
                 >
-                  <Droplets className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                  <Droplets className="w-3.5 h-3.5" />
                   <span>{isHi ? 'पानी दें' : 'Water'}</span>
                 </motion.button>
               </div>
@@ -766,33 +1103,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenCatalog}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]/60 min-h-[38px]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]/60 min-h-[48px]"
               >
-                <BookOpen className="w-3.5 h-3.5" />
+                <BookOpen className="w-4 h-4" />
                 <span>{isHi ? `कैटलॉग (${catalogCount}+)` : `Catalog (${catalogCount}+)`}</span>
               </button>
             )}
             <button
               type="button"
               onClick={() => onNavigate('plants')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#123524] dark:text-[#A9CBB2] hover:underline whitespace-nowrap min-h-[38px] px-1"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#123524] dark:text-[#A9CBB2] hover:underline whitespace-nowrap min-h-[48px] px-2"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
               <span>{isHi ? 'सभी देखें' : 'View All'}</span>
             </button>
           </div>
         </div>
 
-        {/* Interactive Room Filter Pills (Also Drop Targets for Reassigning Plant Room) */}
+        {/* Interactive Real Room Filter Chips (Derived from user's real plants + drag targets) */}
         <div
           role="tablist"
           aria-label={isHi ? 'कमरे के अनुसार फ़िल्टर करें' : 'Filter plants by room'}
           className="flex flex-nowrap sm:flex-wrap items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1"
         >
-          {ROOM_FILTER_OPTIONS.map((room) => {
+          {roomChips.map((room) => {
             const active = activeRoom === room.id;
             const isDropTarget = dropHoverRoom === room.id && room.id !== 'all';
-            const count = roomCounts[room.id] ?? 0;
 
             return (
               <motion.button
@@ -811,7 +1147,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   if (dropHoverRoom === room.id) setDropHoverRoom(null);
                 }}
                 onDrop={(e) => handleDropPlantOnRoom(e, room.id)}
-                className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all min-h-[44px] sm:min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
+                className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all min-h-[48px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
                   isDropTarget
                     ? 'border-[#123524] bg-[#F9E8B2] text-[#123524] scale-105 shadow-sm'
                     : active
@@ -827,7 +1163,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       : 'bg-[#F7F3E8] dark:bg-[#111714] text-[#526057] dark:text-[#9BB39E]'
                   }`}
                 >
-                  {count}
+                  {room.count}
                 </span>
               </motion.button>
             );
@@ -848,21 +1184,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </AnimatePresence>
 
-        {/* Warm Cream & Sage Skeleton Loaders during Room Filtering */}
-        {filteringSkeleton ? (
-          <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 animate-pulse">
-            {[0, 1, 2].map((idx) => (
-              <div key={idx} className="stamp-card-perforated h-[488px] sm:h-[468px]">
-                <div className="rounded-xl bg-[#E4EAD9]/80 dark:bg-[#1C2922] h-full p-4 space-y-3">
-                  <div className="h-4 w-28 rounded bg-[#CBD5BC] dark:bg-[#2C3E34]" />
-                  <div className="h-44 w-full rounded-xl bg-[#F7F3E8] dark:bg-[#141E18]" />
-                  <div className="h-5 w-2/3 rounded bg-[#CBD5BC] dark:bg-[#2C3E34]" />
-                  <div className="h-4 w-1/2 rounded bg-[#CBD5BC]/70 dark:bg-[#2C3E34]/70" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : filteredPlants.length === 0 ? (
+        {filteredPlants.length === 0 ? (
           <div className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] py-10 px-6 text-center space-y-4">
             <p className="text-sm text-[#526057] dark:text-[#B9C5BD]">
               {plants.length === 0
@@ -910,9 +1232,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 rawRow={plantRows.find((r) => r.id === p.id)}
                 careProfile={careProfiles[p.id]}
                 careTask={tasks.find((tk) => tk.plantId === p.id && tk.taskType === 'watering') || tasks.find((tk) => tk.plantId === p.id)}
+                careLogs={careLogs}
                 healthEntries={healthHistory}
                 todayStr={today}
                 language={language}
+                stampFrame={stampFrame}
                 wateringBusy={wateringId === p.id}
                 onWaterPlant={handleWater}
                 onOpenFullProfile={onOpenPlant}
@@ -955,30 +1279,36 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-[#E4DDD0]/70 dark:divide-[#2A3830]/70">
-              {todaysTasks.slice(0, 5).map((task) => {
+            <div className="space-y-2.5">
+              {todaysTasks.slice(0, 6).map((task) => {
                 const matchedPlant = plants.find((pl) => pl.id === task.plantId);
                 const taskPlantName = getDisplayCommonName(
                   matchedPlant?.localizedCommonName || task.plantName,
                   matchedPlant?.scientificName,
                   language,
                 );
+                const isWaterTask = task.taskType === 'watering';
                 return (
-                  <div key={task.id} className="py-3 flex items-center justify-between gap-3">
+                  <div
+                    key={task.id}
+                    className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/70 dark:bg-[#111714] p-3.5 flex items-center justify-between gap-3 min-h-[68px]"
+                  >
                     <div className="flex items-center gap-3 min-w-0">
                       <PlantImage
                         commonName={taskPlantName}
                         scientificName={matchedPlant?.scientificName}
                         userPhotoUrl={
                           (task.plantPhoto || matchedPlant?.photoDataUrl)?.startsWith('data:image/') ||
-                          (task.plantPhoto || matchedPlant?.photoDataUrl)?.includes('/storage/')
+                          (task.plantPhoto || matchedPlant?.photoDataUrl)?.includes('/storage/') ||
+                          (task.plantPhoto || matchedPlant?.photoDataUrl)?.startsWith('storage://')
                             ? task.plantPhoto || matchedPlant?.photoDataUrl
                             : undefined
                         }
                         catalogImageUrl={
                           !(
                             (task.plantPhoto || matchedPlant?.photoDataUrl)?.startsWith('data:image/') ||
-                            (task.plantPhoto || matchedPlant?.photoDataUrl)?.includes('/storage/')
+                            (task.plantPhoto || matchedPlant?.photoDataUrl)?.includes('/storage/') ||
+                            (task.plantPhoto || matchedPlant?.photoDataUrl)?.startsWith('storage://')
                           )
                             ? task.plantPhoto || matchedPlant?.photoDataUrl
                             : undefined
@@ -986,14 +1316,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         category={matchedPlant?.plantCategory}
                         alt={taskPlantName}
                         aspectClassName="aspect-square"
-                        className="w-10 h-10 rounded-xl shrink-0"
+                        className="w-12 h-12 rounded-xl shrink-0"
                         onResolvedImage={(res) => onCachePlantImage?.(task.plantId, res.imageUrl, res)}
                       />
                       <div className="min-w-0">
                         <button
                           type="button"
                           onClick={() => onOpenPlant(task.plantId)}
-                          className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] hover:underline truncate block text-left"
+                          className="text-sm font-semibold text-[#123524] dark:text-[#F3EFE6] hover:underline truncate block text-left"
                         >
                           {taskPlantName}
                         </button>
@@ -1013,11 +1343,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     </div>
                     <button
                       type="button"
+                      data-sound="none"
+                      disabled={wateringId === task.plantId}
                       onClick={() => void onCompleteTask(task)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#E4EAD9] dark:bg-[#223028] px-3 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#d7e1c7] shrink-0 min-h-[44px] sm:min-h-[38px]"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] shrink-0 min-h-[48px] disabled:opacity-60"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>{isHi ? 'पानी दें' : 'Water'}</span>
+                      {isWaterTask ? (
+                        <Droplets className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {isWaterTask
+                          ? isHi
+                            ? 'पानी दें'
+                            : 'Water'
+                          : isHi
+                          ? 'पूर्ण'
+                          : 'Done'}
+                      </span>
                     </button>
                   </div>
                 );
@@ -1119,7 +1463,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         today={today}
         onSaveCaretaker={onSaveCaretaker}
         onRemoveCaretaker={onRemoveCaretaker}
+        onCaretakerUpdateSent={onCaretakerUpdateSent}
       />
+        </>
+      )}
     </div>
   );
 };

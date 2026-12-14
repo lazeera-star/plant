@@ -1,19 +1,51 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
+import { BetaInviteError, checkUserBetaAuthorization } from './invites.ts';
 
 export interface AuthenticatedUser {
   uid: string;
   email: string;
   emailVerified: boolean;
   authTime: number;
+  provider?: string;
+  providers?: string[];
+  isOAuthUser?: boolean;
+  inviteCode?: string;
+  displayName?: string;
 }
 
 export interface AuthenticatedRequest extends Request {
   authUser?: AuthenticatedUser;
 }
 
+export class AuthServiceError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(statusCode: number, code: string, message: string, retryable = true) {
+    super(message);
+    this.name = 'AuthServiceError';
+    this.statusCode = statusCode;
+    this.code = code;
+    this.retryable = retryable;
+  }
+}
+
+export const AUTH_VERIFY_TIMEOUT_MS = 5000;
+const BETA_AUTH_CACHE_TTL_MS = 5 * 60_000;
+
+const BETA_ONBOARDING_ALLOWED_PATHS = new Set([
+  '/api/auth/beta-status',
+  '/api/auth/beta-authorize',
+  '/api/auth/beta-cancel',
+  '/api/invites/redeem',
+  '/api/account/delete',
+]);
+
 const revokedBeforeByUid = new Map<string, number>();
 const supabaseTokenCache = new Map<string, { user: AuthenticatedUser; expiresAtMs: number }>();
+const betaAuthorizedByUid = new Map<string, number>();
 
 function getSupabaseServerConfig(): { url: string; anonKey: string } | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
@@ -37,7 +69,29 @@ function parseJwtIat(token: string): number {
   }
 }
 
-async function verifySupabaseBearerToken(token: string): Promise<AuthenticatedUser | null> {
+export function markUserBetaAuthorized(uid: string): void {
+  if (!uid) return;
+  betaAuthorizedByUid.set(uid, Date.now() + BETA_AUTH_CACHE_TTL_MS);
+}
+
+export function clearUserBetaAuthorized(uid: string): void {
+  betaAuthorizedByUid.delete(uid);
+}
+
+export function isUserBetaAuthorizedCached(uid: string): boolean {
+  const expiresAt = betaAuthorizedByUid.get(uid);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    betaAuthorizedByUid.delete(uid);
+    return false;
+  }
+  return true;
+}
+
+export async function verifySupabaseBearerToken(
+  token: string,
+  timeoutMs = AUTH_VERIFY_TIMEOUT_MS,
+): Promise<AuthenticatedUser | null> {
   const cfg = getSupabaseServerConfig();
   if (!cfg) return null;
 
@@ -47,13 +101,45 @@ async function verifySupabaseBearerToken(token: string): Promise<AuthenticatedUs
     return cached.user;
   }
 
-  const resp = await fetch(`${cfg.url}/auth/v1/user`, {
-    method: 'GET',
-    headers: {
-      apikey: cfg.anonKey,
-      Authorization: `Bearer ${token}`,
-    },
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let resp: globalThis.Response;
+  try {
+    resp = await fetch(`${cfg.url}/auth/v1/user`, {
+      method: 'GET',
+      headers: {
+        apikey: cfg.anonKey,
+        Authorization: `Bearer ${token}`,
+      },
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      throw new AuthServiceError(
+        503,
+        'AUTH_SERVICE_TIMEOUT',
+        'Authentication service timed out. Please try again.',
+        true,
+      );
+    }
+    throw new AuthServiceError(
+      503,
+      'AUTH_SERVICE_UNAVAILABLE',
+      'Unable to reach authentication service right now. Please try again.',
+      true,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (resp.status >= 500) {
+    throw new AuthServiceError(
+      503,
+      'AUTH_SERVICE_UNAVAILABLE',
+      'Authentication service is temporarily unavailable. Please try again.',
+      true,
+    );
+  }
 
   if (!resp.ok) {
     supabaseTokenCache.delete(cacheKey);
@@ -65,15 +151,64 @@ async function verifySupabaseBearerToken(token: string): Promise<AuthenticatedUs
     email?: string;
     email_confirmed_at?: string | null;
     confirmed_at?: string | null;
+    app_metadata?: {
+      provider?: string;
+      providers?: unknown[];
+    };
+    user_metadata?: {
+      full_name?: string;
+      name?: string;
+      invite_code?: string;
+    };
+    identities?: Array<{
+      provider?: string;
+    }>;
   };
 
   if (!data.id) return null;
 
+  const appProvider =
+    typeof data.app_metadata?.provider === 'string'
+      ? data.app_metadata.provider.trim().toLowerCase()
+      : '';
+  const appProviders = Array.isArray(data.app_metadata?.providers)
+    ? data.app_metadata.providers.map((p) => String(p).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const identityProviders = Array.isArray(data.identities)
+    ? data.identities
+        .map((entry) => (typeof entry?.provider === 'string' ? entry.provider.trim().toLowerCase() : ''))
+        .filter(Boolean)
+    : [];
+  const allProviders = Array.from(
+    new Set([...appProviders, ...identityProviders, ...(appProvider ? [appProvider] : [])]),
+  );
+  const primaryProvider = appProvider || allProviders[0] || undefined;
+  const isOAuthUser =
+    allProviders.length > 0 &&
+    allProviders.some((p) => p !== 'email' && p !== 'phone') &&
+    !allProviders.includes('email');
+
+  const inviteCode =
+    typeof data.user_metadata?.invite_code === 'string' && data.user_metadata.invite_code.trim()
+      ? data.user_metadata.invite_code.trim()
+      : undefined;
+  const displayName =
+    typeof data.user_metadata?.full_name === 'string' && data.user_metadata.full_name.trim()
+      ? data.user_metadata.full_name.trim()
+      : typeof data.user_metadata?.name === 'string' && data.user_metadata.name.trim()
+      ? data.user_metadata.name.trim()
+      : undefined;
+
   const user: AuthenticatedUser = {
     uid: data.id,
     email: data.email || '',
-    emailVerified: Boolean(data.email_confirmed_at || data.confirmed_at || true),
+    emailVerified: Boolean(data.email_confirmed_at || data.confirmed_at),
     authTime: parseJwtIat(token),
+    ...(primaryProvider ? { provider: primaryProvider } : {}),
+    ...(allProviders.length > 0 ? { providers: allProviders } : {}),
+    isOAuthUser,
+    ...(inviteCode ? { inviteCode } : {}),
+    ...(displayName ? { displayName } : {}),
   };
 
   supabaseTokenCache.set(cacheKey, {
@@ -86,11 +221,13 @@ async function verifySupabaseBearerToken(token: string): Promise<AuthenticatedUs
 export function clearAuthTokenCacheForTests(): void {
   supabaseTokenCache.clear();
   revokedBeforeByUid.clear();
+  betaAuthorizedByUid.clear();
 }
 
 export function revokeSessionsForUid(uid: string): number {
   const cutoffSeconds = Math.floor(Date.now() / 1000);
   revokedBeforeByUid.set(uid, cutoffSeconds);
+  betaAuthorizedByUid.delete(uid);
   for (const [key, entry] of supabaseTokenCache.entries()) {
     if (entry.user.uid === uid) {
       supabaseTokenCache.delete(key);
@@ -157,9 +294,54 @@ export async function requireAuth(
       return;
     }
 
+    const routePath = (req.originalUrl || req.path || '').split('?')[0].replace(/\/+$/, '');
+    if (supabaseUser.isOAuthUser && !BETA_ONBOARDING_ALLOWED_PATHS.has(routePath)) {
+      if (!isUserBetaAuthorizedCached(supabaseUser.uid)) {
+        const betaCheck = await checkUserBetaAuthorization({
+          userId: supabaseUser.uid,
+          authHeader: header,
+          userMetaInviteCode: supabaseUser.inviteCode,
+          isOAuthUser: true,
+        });
+        if (!betaCheck.authorized) {
+          res.status(403).json({
+            ok: false,
+            error: {
+              code: 'BETA_INVITE_REQUIRED',
+              message: 'A valid closed-beta invite code is required to activate this Google account.',
+            },
+          });
+          return;
+        }
+        markUserBetaAuthorized(supabaseUser.uid);
+      }
+    }
+
     req.authUser = supabaseUser;
     next();
-  } catch {
+  } catch (err) {
+    if (err instanceof AuthServiceError) {
+      res.status(err.statusCode).json({
+        ok: false,
+        error: {
+          code: err.code,
+          message: err.message,
+          retryable: err.retryable,
+        },
+      });
+      return;
+    }
+    if (err instanceof BetaInviteError) {
+      res.status(err.statusCode).json({
+        ok: false,
+        error: {
+          code: err.code,
+          message: err.message,
+          retryable: err.statusCode >= 500,
+        },
+      });
+      return;
+    }
     res.status(401).json({
       ok: false,
       error: {

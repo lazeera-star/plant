@@ -29,11 +29,19 @@ function getCurrentLocalDateAndTime(now: Date, timezone?: string): { date: strin
   }
 }
 
+export interface LocalReminderOptions {
+  vacationMode?: boolean;
+}
+
 export function findDueLocalReminders(
   reminders: ScheduledLocalReminder[],
   schedule?: UserSchedule | null,
   now = new Date(),
+  options?: LocalReminderOptions,
 ): ScheduledLocalReminder[] {
+  if (options?.vacationMode) {
+    return [];
+  }
   const { date, time } = getCurrentLocalDateAndTime(now, schedule?.timezone);
   if (isLocalTimeQuietHours(time, schedule)) {
     return [];
@@ -50,17 +58,20 @@ export async function dispatchDueOfflineReminders(
   ownerId: string,
   schedule?: UserSchedule | null,
   now = new Date(),
+  options?: LocalReminderOptions,
 ): Promise<number> {
+  if (options?.vacationMode) return 0;
   if (typeof window === 'undefined' || typeof Notification === 'undefined') return 0;
   if (Notification.permission !== 'granted') return 0;
 
   const db = getOfflineDb();
   const reminders = await db.scheduledReminders.where('ownerId').equals(ownerId).toArray();
-  const due = findDueLocalReminders(reminders, schedule, now);
+  const due = findDueLocalReminders(reminders, schedule, now, options);
   if (due.length === 0) return 0;
 
   let fired = 0;
   const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.ready.catch(() => null) : null;
+  const tz = schedule?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
   for (const item of due.slice(0, 4)) {
     const timeLabel12h = formatTime12h(item.recommendedTime);
@@ -78,6 +89,7 @@ export async function dispatchDueOfflineReminders(
         taskId: item.taskId,
         plantId: item.plantId,
         notificationType: item.taskType,
+        timezone: tz,
         source: 'offline_local_fallback',
       },
       actions: [
@@ -102,22 +114,67 @@ export async function dispatchDueOfflineReminders(
   return fired;
 }
 
+export type BrowserNotificationPermission = NotificationPermission | 'unsupported';
+
+export function getBrowserNotificationPermission(): BrowserNotificationPermission {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return 'unsupported';
+  }
+  return Notification.permission;
+}
+
+export async function requestBrowserNotificationPermission(): Promise<BrowserNotificationPermission> {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return 'unsupported';
+  }
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return Notification.permission;
+  }
+}
+
+export function showLocalTaskNotification(params: {
+  title: string;
+  body: string;
+  tag?: string;
+}): boolean {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
+    return false;
+  }
+  if (Notification.permission !== 'granted') return false;
+  try {
+    new Notification(params.title, {
+      body: params.body,
+      tag: params.tag,
+      icon: '/pwa-192x192.png',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function notifyServiceWorkerScheduleRefresh(
   ownerId: string,
   schedule?: UserSchedule | null,
-): Promise<void> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  options?: LocalReminderOptions,
+): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
   try {
     const reg = await navigator.serviceWorker.ready;
-    reg.active?.postMessage({
+    if (!reg.active) return false;
+    reg.active.postMessage({
       type: 'SYNC_OFFLINE_REMINDERS',
       ownerId,
       quietHoursEnabled: Boolean(schedule?.quietHoursEnabled),
       quietHoursStart: schedule?.quietHoursStart || '22:30',
       quietHoursEnd: schedule?.quietHoursEnd || '07:00',
-      timezone: schedule?.timezone || 'UTC',
+      timezone: schedule?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      vacationMode: Boolean(options?.vacationMode),
     });
+    return true;
   } catch {
-    // non-blocking
+    return false;
   }
 }

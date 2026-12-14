@@ -127,6 +127,8 @@ export const aiResearchBodySchema = z
 // ---------------------------------------------------------------------------
 export const aiCareGuideBodySchema = z
   .object({
+    id: optionalTrimmedString(140),
+    plantId: optionalTrimmedString(140),
     commonName: optionalTrimmedString(140),
     plantName: optionalTrimmedString(140),
     scientificName: optionalTrimmedString(160),
@@ -140,11 +142,12 @@ export const aiCareGuideBodySchema = z
     (b) => {
       const name = (b.commonName ?? b.plantName ?? '').trim();
       const sci = (b.scientificName ?? '').trim();
-      return name.length >= 2 || sci.length >= 2;
+      const id = (b.plantId ?? b.id ?? '').trim();
+      return name.length >= 2 || sci.length >= 2 || id.length >= 2;
     },
     {
       message:
-        'Provide a plant common name or scientific name (at least 2 characters) to auto-fill care rules.',
+        'Provide a plant name, scientific name, or plant id (at least 2 characters) to load care rules.',
     },
   );
 
@@ -282,6 +285,28 @@ export const storageSignedUrlQuerySchema = z
       .refine((v) => !v.includes('..') && !v.includes('\\'), {
         message: 'Invalid storage path.',
       }),
+  })
+  .strict();
+
+// ---------------------------------------------------------------------------
+// POST /api/auth/signup & POST /api/invites/redeem (Closed-Beta Invite-Only)
+// ---------------------------------------------------------------------------
+export const betaSignupBodySchema = z
+  .object({
+    email: z.string().trim().email('Please enter a valid email address.').max(254),
+    password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
+    displayName: z.string().trim().min(1, 'Please enter your name.').max(100),
+    inviteCode: z
+      .string()
+      .trim()
+      .min(4, 'A valid beta invite code is required to sign up.')
+      .max(64),
+  })
+  .strict();
+
+export const redeemInviteBodySchema = z
+  .object({
+    inviteCode: z.string().trim().min(4).max(64),
   })
   .strict();
 

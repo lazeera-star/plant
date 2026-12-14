@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   CalendarClock,
   Check,
+  Coins,
   Droplets,
   GripVertical,
+  Heart,
   History,
   Info,
   Loader2,
@@ -26,25 +28,54 @@ import {
   inferLightNeedFromText,
   LIGHT_LEVEL_LABELS,
 } from '../lib/homeLocations';
+import { computePlantHappiness, type StampFrameId } from '../lib/gameEngine';
 import { getLocalizedAdjustmentReason } from '../lib/smartWateringEngine';
 import type { SupabasePlantRow } from '../lib/supabase';
 import { formatDateTime12h, formatTime12h } from '../lib/timeFormat';
-import type { CareTask, Plant, PlantCareProfile, PlantHealthEntry, SupportedLanguage } from '../types';
+import type {
+  CareTask,
+  Plant,
+  PlantCareProfile,
+  PlantHealthEntry,
+  SupportedLanguage,
+  TaskHistoryEntry,
+} from '../types';
 import type { PlantImageCacheMeta } from '../hooks/useSupabasePlantify';
 import { ExplainSimplyButton } from './ExplainSimplyButton';
 import { MobileBottomSheet } from './MobileBottomSheet';
 import { PlantImage } from './PlantImage';
 import { isUserOwnedPhotoRef } from '../lib/plantPhotoStorage';
+import { play } from '../lib/sound';
 import { ScientificDetailsToggle } from './ScientificDetailsToggle';
+
+function formatPostmarkDate(dateStr: string, language: SupportedLanguage): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr || '').trim());
+  if (!m) return dateStr || '';
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  try {
+    return new Intl.DateTimeFormat(language === 'hi' ? 'hi-IN' : 'en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    })
+      .format(dt)
+      .toUpperCase();
+  } catch {
+    return dateStr;
+  }
+}
 
 interface PostageStampPlantCardProps {
   plant: Plant;
   rawRow?: SupabasePlantRow;
   careProfile?: PlantCareProfile;
   careTask?: CareTask;
+  careLogs?: TaskHistoryEntry[];
   healthEntries?: PlantHealthEntry[];
   todayStr: string;
   language: SupportedLanguage;
+  stampFrame?: StampFrameId;
   wateringBusy?: boolean;
   /** Render a prominent full-width watering or sunlight care status badge (used in Collection View) */
   prominentCareBadge?: boolean;
@@ -61,9 +92,11 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
   rawRow,
   careProfile,
   careTask,
+  careLogs = [],
   healthEntries = [],
   todayStr,
   language,
+  stampFrame = 'classic_perforated',
   wateringBusy = false,
   prominentCareBadge = false,
   onWaterPlant,
@@ -104,6 +137,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
   const setFlippedByUser = (next: boolean) => {
     didUserToggleRef.current = true;
     setMoveMenuOpen(false);
+    play('cardFlip');
     setFlipped(next);
   };
 
@@ -156,7 +190,30 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
     [healthEntries, plant.id],
   );
 
-  const stampCode = `9D · ${(plant.id || 'PLT').slice(0, 4).toUpperCase()}`;
+  const happiness = useMemo(
+    () =>
+      computePlantHappiness({
+        plant,
+        careLogs,
+        careTask,
+        nextDueDate: rawRow?.next_due_date,
+        todayStr,
+      }),
+    [careLogs, careTask, plant, rawRow?.next_due_date, todayStr],
+  );
+
+  const cosmeticFrameClass =
+    stampFrame === 'gold_botanical'
+      ? 'stamp-frame-gold'
+      : stampFrame === 'pressed_herbarium'
+      ? 'stamp-frame-herbarium'
+      : '';
+
+  const postmarkDateLabel = useMemo(
+    () => formatPostmarkDate(plant.lastWateredDate || todayStr, language),
+    [language, plant.lastWateredDate, todayStr],
+  );
+  const stampCode = `POST · ${postmarkDateLabel}`;
 
   const handleWaterClick = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -165,7 +222,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
     try {
       await onWaterPlant(plant.id, displayName);
     } finally {
-      window.setTimeout(() => setShowSplash(false), 850);
+      window.setTimeout(() => setShowSplash(false), 950);
     }
   };
 
@@ -368,14 +425,17 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
             flipped ? 'pointer-events-none select-none' : ''
           }`}
         >
-          <div className="h-full rounded-xl bg-[#E4EAD9] dark:bg-[#1C2922] border border-[#CBD5BC] dark:border-[#2C3E34] group-hover/card:border-[#9EB59D] dark:group-hover/card:border-[#415C4D] transition-colors duration-200 overflow-hidden flex flex-col justify-between">
-            {/* Postmark Header */}
-            <div className="shrink-0 px-3.5 pt-2.5 pb-2 flex items-center justify-between gap-2 border-b border-[#123524]/10 dark:border-[#E4EAD9]/10">
-              <div className="flex items-center gap-1.5 text-[10px] font-mono-tabular font-semibold tracking-wider uppercase text-[#123524]/80 dark:text-[#B9CEBE]">
-                <GripVertical className="w-3.5 h-3.5 opacity-60 cursor-grab" aria-hidden="true" />
-                <span>{stampCode}</span>
-                <span aria-hidden="true">·</span>
-                <span>PLANTIFY POST</span>
+          <div className={`h-full rounded-xl bg-[#E4EAD9] dark:bg-[#1C2922] border border-[#CBD5BC] dark:border-[#2C3E34] group-hover/card:border-[#9EB59D] dark:group-hover/card:border-[#415C4D] transition-colors duration-200 overflow-hidden flex flex-col justify-between ${cosmeticFrameClass}`}>
+            {/* Postmark Header with Real Date */}
+            <div className="shrink-0 px-3 pt-2 pb-1.5 flex items-center justify-between gap-2 border-b border-dashed border-[#123524]/18 dark:border-[#E4EAD9]/15">
+              <div className="flex items-center gap-1.5 min-w-0 text-[10px] font-mono-tabular font-semibold tracking-wider uppercase text-[#123524]/85 dark:text-[#B9CEBE]">
+                <GripVertical className="w-3.5 h-3.5 opacity-60 cursor-grab shrink-0" aria-hidden="true" />
+                <span
+                  data-testid={`stamp-postmark-${plant.id}`}
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#123524]/35 dark:border-[#B9CEBE]/35 px-2 py-0.5 truncate"
+                >
+                  {stampCode}
+                </span>
               </div>
               <span
                 className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold font-mono-tabular shrink-0 ${statusPillClass}`}
@@ -456,34 +516,56 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
                   </span>
                 )}
 
-                {/* Animated Water Droplets Overlay on Water */}
+                {/* Animated Water Droplets + Ink Postmark Stamp Overlay on Water */}
                 <AnimatePresence>
-                  {showSplash && !reduceMotion && (
+                  {showSplash && (
                     <motion.div
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
-                      className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#123524]/15"
+                      className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#123524]/25"
                     >
-                      {[0, 1, 2].map((drop) => (
-                        <motion.span
-                          key={drop}
-                          initial={{ y: -26, opacity: 0, scale: 0.7 }}
-                          animate={{
-                            y: [-22, 12, 24],
-                            opacity: [0, 1, 0],
-                            scale: [0.8, 1.15, 0.9],
-                          }}
-                          transition={{
-                            duration: 0.65,
-                            delay: drop * 0.1,
-                            ease: 'easeOut',
-                          }}
-                          className="mx-1.5 text-[#F9E8B2] drop-shadow"
-                        >
-                          <Droplets className="w-6 h-6 fill-current text-[#38BDF8]" />
-                        </motion.span>
-                      ))}
+                      {!reduceMotion && (
+                        <div className="flex items-center justify-center">
+                          {[0, 1, 2].map((drop) => (
+                            <motion.span
+                              key={drop}
+                              initial={{ y: -24, opacity: 0, scale: 0.7 }}
+                              animate={{
+                                y: [-20, 10, 22],
+                                opacity: [0, 1, 0],
+                                scale: [0.8, 1.15, 0.9],
+                              }}
+                              transition={{
+                                duration: 0.65,
+                                delay: drop * 0.09,
+                                ease: 'easeOut',
+                              }}
+                              className="mx-1.5 text-[#F9E8B2] drop-shadow"
+                            >
+                              <Droplets className="w-6 h-6 fill-current text-[#38BDF8]" />
+                            </motion.span>
+                          ))}
+                        </div>
+                      )}
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border-2 border-dashed border-[#F7F3E8] bg-[#123524]/90 px-3 py-1 text-[10px] font-mono-tabular font-bold tracking-widest uppercase text-[#F7F3E8] shadow-md ${
+                          reduceMotion ? '' : 'animate-postmark-ink'
+                        }`}
+                      >
+                        <Check className="w-3 h-3 text-[#86EFAC]" />
+                        <span>{isHi ? `स्टैम्प · ${postmarkDateLabel}` : `STAMPED · ${postmarkDateLabel}`}</span>
+                      </span>
+                      <motion.span
+                        initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.9 }}
+                        animate={reduceMotion ? { opacity: 1 } : { opacity: 1, y: -4, scale: 1 }}
+                        exit={{ opacity: 0 }}
+                        transition={{ duration: 0.45, ease: 'easeOut' }}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#F9E8B2] px-2.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#3D2E06] shadow-sm"
+                      >
+                        <Coins className="w-3 h-3" aria-hidden="true" />
+                        <span>+10 XP · +10</span>
+                      </motion.span>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -492,7 +574,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
 
             {/* Common-Name-First Typography & Room / Countdown */}
             <div className="px-3.5 py-2.5 space-y-1.5 flex-1 min-h-0 overflow-hidden">
-              <div>
+              <div className="min-w-0">
                 <button
                   type="button"
                   tabIndex={flipped ? -1 : 0}
@@ -503,11 +585,14 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
                     {displayName}
                   </h3>
                 </button>
-                {hasDistinctNickname && (
-                  <p className="text-[11px] font-medium text-[#355342] dark:text-[#A9CBB2] truncate">
-                    “{plant.commonName}”
-                  </p>
-                )}
+                <p className="text-[11px] text-[#355342] dark:text-[#A9CBB2] truncate">
+                  {hasDistinctNickname ? `“${plant.commonName}” · ` : ''}
+                  {plant.scientificName && plant.scientificName !== 'Species undetermined' ? (
+                    <span className="italic">{plant.scientificName}</span>
+                  ) : (
+                    <span>{plant.confirmedLocation}</span>
+                  )}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#2B4334] dark:text-[#C5D5CA]">
@@ -519,7 +604,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
                     setMoveMenuOpen(true);
                   }}
                   title={isHi ? 'कमरा बदलें (या रूम पिल पर ड्रैग करें)' : 'Change room (or drag onto a room filter pill)'}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white/75 dark:bg-[#141E18] px-2.5 py-1 text-xs sm:text-[11px] font-medium hover:bg-white dark:hover:bg-[#1E2B24] min-h-[36px] sm:min-h-[32px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/75 dark:bg-[#141E18] px-2.5 py-1 text-xs sm:text-[11px] font-medium hover:bg-white dark:hover:bg-[#1E2B24] min-h-[34px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
                 >
                   <MapPin className="w-3.5 h-3.5 sm:w-3 sm:h-3 text-[#123524] dark:text-[#98C3A4] shrink-0" />
                   <span className="truncate max-w-[140px]">{plant.confirmedLocation}</span>
@@ -531,15 +616,50 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
                 </span>
               </div>
 
-              {localizedWeatherHint && !careTask?.weatherOverrideKept ? (
-                <p className="text-[11px] font-medium text-[#123524] dark:text-[#A9CBB2] leading-snug line-clamp-2">
-                  {localizedWeatherHint}
+              {/* Positive-Only Plant Happiness Meter */}
+              <div
+                data-testid={`plant-happiness-${plant.id}`}
+                title={isHi ? happiness.messageHi : happiness.messageEn}
+                className="pt-0.5 space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#123524] dark:text-[#CFE1D2] truncate">
+                    <Heart className="w-3 h-3 text-[#2E7D52] dark:text-[#86EFAC] shrink-0" aria-hidden="true" />
+                    <span className="truncate">{isHi ? happiness.labelHi : happiness.labelEn}</span>
+                  </span>
+                  <span className="font-mono-tabular font-semibold text-[#355342] dark:text-[#A9CBB2] shrink-0">
+                    {happiness.score}%
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label={isHi ? 'पौधे की खुशहाली' : 'Plant happiness'}
+                  aria-valuenow={happiness.score}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-1.5 w-full rounded-full bg-white/75 dark:bg-[#111714] overflow-hidden"
+                >
+                  <div
+                    className={`h-full rounded-full transition-[width] duration-300 ${
+                      happiness.tier === 'thriving'
+                        ? 'bg-[#1F6E4A] dark:bg-[#7AD09B]'
+                        : happiness.tier === 'happy'
+                        ? 'bg-[#4C8C62] dark:bg-[#9CC9A8]'
+                        : 'bg-[#D99B38] dark:bg-[#F3C969]'
+                    }`}
+                    style={{ width: `${happiness.score}%` }}
+                  />
+                </div>
+                <p className="text-[10px] text-[#355342] dark:text-[#B9C5BD] truncate">
+                  {localizedWeatherHint && !careTask?.weatherOverrideKept
+                    ? localizedWeatherHint
+                    : happiness.tier === 'needs_boost'
+                    ? isHi
+                      ? happiness.messageHi
+                      : happiness.messageEn
+                    : plainGuide.shortTip}
                 </p>
-              ) : (
-                <p className="text-xs text-[#2B4334] dark:text-[#B9C5BD] leading-relaxed line-clamp-2">
-                  {plainGuide.shortTip}
-                </p>
-              )}
+              </div>
 
               {lastWateredTime12h && (
                 <p className="text-[10px] font-mono-tabular text-[#355342] dark:text-[#9BB39E] truncate">
@@ -548,28 +668,20 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
               )}
             </div>
 
-            {/* Tactile One-Handed Action Row: Listen, Water, Details (Flip) */}
-            <div className="shrink-0 px-3.5 pb-3 pt-2 border-t border-[#123524]/10 dark:border-[#E4EAD9]/10 grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center sm:justify-between gap-2">
-              <ExplainSimplyButton
-                compact
-                className="w-full sm:w-auto"
-                language={language}
-                topic={`How to care for ${displayName}`}
-                context={`Sunlight: ${careProfile?.sunlight || 'indirect'}, Water every ${wateringDays} days, Room: ${plant.confirmedLocation}`}
-                fallbackCareText={`${plainGuide.watering} ${plainGuide.light}`}
-              />
-
+            {/* Tactile One-Handed Action Row: Water + Details (48px touch targets) */}
+            <div className="shrink-0 px-3 pb-2.5 pt-2 border-t border-dashed border-[#123524]/15 dark:border-[#E4EAD9]/15 grid grid-cols-2 gap-2">
               <button
                 type="button"
+                data-sound="none"
                 tabIndex={flipped ? -1 : 0}
                 disabled={wateringBusy}
                 onClick={handleWaterClick}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#123524] px-3.5 py-2 sm:py-1.5 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] active:scale-[0.97] transition-transform disabled:opacity-60 min-h-[44px] sm:min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] focus-visible:ring-offset-1"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#123524] px-3 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] active:scale-[0.97] transition-transform disabled:opacity-60 min-h-[48px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] focus-visible:ring-offset-1"
               >
                 {wateringBusy ? (
-                  <Loader2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 animate-spin shrink-0" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 ) : (
-                  <Droplets className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" />
+                  <Droplets className="w-4 h-4 shrink-0" />
                 )}
                 <span>
                   {wateringBusy
@@ -585,6 +697,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
               <button
                 ref={detailsBtnRef}
                 type="button"
+                data-sound="none"
                 tabIndex={flipped ? -1 : 0}
                 aria-expanded={flipped}
                 aria-controls={backFaceId}
@@ -593,10 +706,10 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
                   e.stopPropagation();
                   setFlippedByUser(true);
                 }}
-                className="col-span-2 sm:col-span-1 w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#123524]/25 dark:border-[#9BB39E]/30 bg-white dark:bg-[#141E18] px-3 py-2 sm:px-2.5 sm:py-1.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#F7F3E8] dark:hover:bg-[#1E2B24] active:scale-[0.98] transition-transform min-h-[44px] sm:min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#123524]/25 dark:border-[#9BB39E]/30 bg-white dark:bg-[#141E18] px-3 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#F7F3E8] dark:hover:bg-[#1E2B24] active:scale-[0.98] transition-transform min-h-[48px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
               >
-                <Info className="w-3.5 h-3.5 shrink-0" />
-                <span>{isHi ? 'विवरण और देखभाल' : 'Details'}</span>
+                <Info className="w-4 h-4 shrink-0" />
+                <span>{isHi ? 'विवरण' : 'Details'}</span>
               </button>
             </div>
           </div>
@@ -611,7 +724,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
             !flipped ? 'pointer-events-none select-none' : ''
           }`}
         >
-          <div className="h-full rounded-xl bg-[#FAF7EE] dark:bg-[#17211B] border border-[#CBD5BC] dark:border-[#2C3E34] flex flex-col overflow-hidden">
+          <div className={`h-full rounded-xl bg-[#FAF7EE] dark:bg-[#17211B] border border-[#CBD5BC] dark:border-[#2C3E34] flex flex-col overflow-hidden ${cosmeticFrameClass}`}>
             {/* Fixed Back Header */}
             <div className="shrink-0 px-4 pt-3.5 pb-2.5 flex items-start justify-between gap-2 border-b border-[#E4DDD0] dark:border-[#2A3830]">
               <div className="min-w-0">
@@ -627,12 +740,13 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
               <button
                 ref={flipBackBtnRef}
                 type="button"
+                data-sound="none"
                 tabIndex={flipped ? 0 : -1}
                 data-testid={`stamp-flip-to-front-${plant.id}`}
                 onClick={() => setFlippedByUser(false)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1 text-[11px] font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9] min-h-[36px] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                className="inline-flex items-center gap-1 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9] min-h-[48px] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
               >
-                <ArrowLeft className="w-3 h-3" />
+                <ArrowLeft className="w-3.5 h-3.5" />
                 <span>{isHi ? 'वापस' : 'Flip back'}</span>
               </button>
             </div>
@@ -642,6 +756,20 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
               data-testid={`stamp-back-scroll-${plant.id}`}
               className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 space-y-3"
             >
+              {/* Positive Plant Happiness & Encouraging Recovery Note */}
+              <div className="rounded-xl border border-[#CBD5BC] dark:border-[#2C3E34] bg-white/85 dark:bg-[#141E18] p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#123524] dark:text-[#D9E5DC]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Heart className="w-3.5 h-3.5 text-[#2E7D52] dark:text-[#86EFAC]" aria-hidden="true" />
+                    <span>{isHi ? happiness.labelHi : happiness.labelEn}</span>
+                  </span>
+                  <span className="font-mono-tabular">{happiness.score}%</span>
+                </div>
+                <p className="text-[11px] text-[#355342] dark:text-[#B9C5BD] leading-snug">
+                  {isHi ? happiness.messageHi : happiness.messageEn}
+                </p>
+              </div>
+
               {/* Plain-language care specifications */}
               <div className="space-y-2 text-xs text-[#1D2923] dark:text-[#F3EFE6]">
                 <div className="rounded-xl bg-[#E4EAD9]/65 dark:bg-[#223028] p-2.5 space-y-1">
@@ -667,6 +795,15 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
                   </p>
                 </div>
               </div>
+
+              <ExplainSimplyButton
+                compact
+                className="w-full"
+                language={language}
+                topic={`How to care for ${displayName}`}
+                context={`Sunlight: ${careProfile?.sunlight || 'indirect'}, Water every ${wateringDays} days, Room: ${plant.confirmedLocation}`}
+                fallbackCareText={`${plainGuide.watering} ${plainGuide.light}`}
+              />
 
               {/* Expandable Scientific Name & Origin Drawer */}
               <ScientificDetailsToggle
@@ -708,7 +845,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
                 type="button"
                 tabIndex={flipped ? 0 : -1}
                 onClick={() => onOpenFullProfile(plant.id)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-3.5 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[44px] sm:min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#123524] px-3.5 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{isHi ? 'पूरा प्रोफ़ाइल खोलें' : 'Open Full Guide'}</span>
@@ -716,9 +853,10 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = ({
 
               <button
                 type="button"
+                data-sound="none"
                 tabIndex={flipped ? 0 : -1}
                 onClick={() => setFlippedByUser(false)}
-                className="text-xs font-semibold text-[#123524] dark:text-[#9BB39E] hover:underline min-h-[44px] sm:min-h-[38px] px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-lg"
+                className="text-xs font-semibold text-[#123524] dark:text-[#9BB39E] hover:underline min-h-[48px] px-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-lg"
               >
                 {isHi ? 'स्टैम्प देखें' : 'Front of stamp'}
               </button>

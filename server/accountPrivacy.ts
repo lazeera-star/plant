@@ -354,6 +354,7 @@ export interface UserDataExportPayload {
   careGuidesCache: unknown[];
   knowledgeChunks: unknown[];
   geminiDailyUsage: unknown[];
+  invites?: unknown[];
 }
 
 /**
@@ -377,6 +378,7 @@ export async function exportAuthenticatedUserData(params: {
     careGuidesRows,
     knowledgeChunksRows,
     geminiUsageRows,
+    inviteRows,
     storagePaths,
   ] = await Promise.all([
     fetchRlsTableRows({
@@ -419,6 +421,14 @@ export async function exportAuthenticatedUserData(params: {
       required: false,
       fetcher: doFetch,
     }),
+    fetchRlsTableRows({
+      cfg,
+      headers,
+      table: 'invites',
+      query: `select=code,used_at,created_at&used_by=eq.${uidEnc}`,
+      required: false,
+      fetcher: doFetch,
+    }),
     listUserPrivateStoragePaths({
       userId: params.userId,
       authHeader: params.authHeader,
@@ -450,6 +460,7 @@ export async function exportAuthenticatedUserData(params: {
     careGuidesCache: careGuidesRows,
     knowledgeChunks: knowledgeChunksRows,
     geminiDailyUsage: geminiUsageRows,
+    invites: inviteRows,
   };
 }
 

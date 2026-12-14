@@ -42,6 +42,7 @@ import { PlantImage } from './PlantImage';
 import { isUserOwnedPhotoRef } from '../lib/plantPhotoStorage';
 import { ScientificDetailsToggle } from './ScientificDetailsToggle';
 import { getDisplayCommonName } from '../lib/botanicalPlainLanguage';
+import { play } from '../lib/sound';
 import { formatTime12h } from '../lib/timeFormat';
 import { fetchAiPlantCareGuideApi } from '../services/plantApiService';
 import type {
@@ -396,10 +397,12 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     if (!videoRef.current) return;
     try {
       const frame = captureVideoFrame(videoRef.current, 1024, 0.75);
+      play('scanShutter');
       setCapturedImages((prev) => [...prev, frame].slice(-2));
       clearResults();
       stopCamera();
     } catch (err) {
+      play('error');
       setCameraError(err instanceof Error ? err.message : 'Unable to capture camera frame.');
     }
   };
@@ -414,10 +417,12 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       for (const file of files) {
         compressedList.push(await compressImageFile(file, 1024, 0.75));
       }
+      play('scanShutter');
       setCapturedImages((prev) => [...prev, ...compressedList].slice(-2));
       clearResults();
       stopCamera();
     } catch (err) {
+      play('error');
       setApiError(err instanceof Error ? err.message : 'Failed to compress selected image.');
     } finally {
       e.target.value = '';
@@ -684,6 +689,11 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       // IDENTIFY FIRST: render identified plant & "Where in your home is it?" immediately
       setIdentifyResult(res);
       populateProposalFromResult(res);
+      if (res.isPlantDetected && res.identified) {
+        play('scanSuccess');
+      } else {
+        play('toast');
+      }
 
       // EXPLAIN / RESEARCH LATER: run care enrichment + AI care guide asynchronously in the background
       if (res.isPlantDetected && res.identified) {
@@ -726,6 +736,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
           .catch(() => undefined);
       }
     } catch (err) {
+      play('error');
       setApiError(
         sanitizeClientErrorMessage(
           err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
@@ -938,6 +949,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         confirmedLocation: finalLocation,
       });
     } catch (err) {
+      play('error');
       setApiError(err instanceof Error ? err.message : 'Unable to save plant and schedule care.');
     } finally {
       setSavingPlant(false);
@@ -984,6 +996,11 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         }),
       });
       setDiagnosisResult(diag);
+      if (diag.isPlantDetected) {
+        play('scanSuccess');
+      } else {
+        play('toast');
+      }
 
       if (selectedPlant) {
         void loadCareGuideForIdentity(
@@ -1014,6 +1031,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         })
         .catch(() => undefined);
     } catch (err) {
+      play('error');
       setApiError(
         sanitizeClientErrorMessage(
           err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
@@ -1038,8 +1056,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         targetPlantId: targetPlantId || undefined,
         photoDataUrl: capturedImages[0]?.dataUrl,
       });
+      play('taskDone');
       setTreatmentAppliedSummary(res);
     } catch (err) {
+      play('error');
       setApiError(err instanceof Error ? err.message : 'Unable to apply treatment plan.');
     } finally {
       setApplyingTreatment(false);
@@ -1179,8 +1199,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
         <div
           role="tablist"
-          aria-label="Camera Studio Mode"
-          className="inline-grid grid-cols-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 shrink-0"
+          aria-label={language === 'hi' ? 'स्कैन मोड' : 'Camera Studio Mode'}
+          className="inline-grid grid-cols-2 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 shrink-0 w-full sm:w-auto"
         >
           <button
             type="button"
@@ -1190,9 +1210,9 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               setMode('identify');
               clearResults();
             }}
-            className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold min-h-[40px] transition-colors ${
+            className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
               mode === 'identify'
-                ? 'bg-[#1F4E3D] text-[#FAF8F3]'
+                ? 'bg-[#123524] text-[#F7F3E8]'
                 : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
             }`}
           >
@@ -1207,7 +1227,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               setMode('diagnose');
               clearResults();
             }}
-            className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold min-h-[40px] transition-colors ${
+            className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
               mode === 'diagnose'
                 ? 'bg-[#8B4D35] text-[#FAF8F3]'
                 : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
@@ -1219,25 +1239,98 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         </div>
       </div>
 
+      {/* Clear 3-Step Scan Progress Bar */}
+      {(() => {
+        const currentStep = confirmedSummary || treatmentAppliedSummary
+          ? 3
+          : analyzing || identifyResult || diagnosisResult
+          ? 2
+          : capturedImages.length > 0
+          ? 2
+          : 1;
+        const steps = [
+          {
+            num: 1,
+            label: language === 'hi' ? 'फ़ोटो लें' : 'Capture photo',
+          },
+          {
+            num: 2,
+            label:
+              mode === 'identify'
+                ? language === 'hi'
+                  ? 'पौधा पहचानें'
+                  : 'Identify plant'
+                : language === 'hi'
+                ? 'लक्षण जांचें'
+                : 'Check symptoms',
+          },
+          {
+            num: 3,
+            label:
+              mode === 'identify'
+                ? language === 'hi'
+                  ? 'सहेजें व शेड्यूल'
+                  : 'Save & schedule'
+                : language === 'hi'
+                ? 'उपचार लागू करें'
+                : 'Apply care plan',
+          },
+        ];
+        return (
+          <ol
+            aria-label={language === 'hi' ? 'स्कैन चरण' : 'Scan progress'}
+            className="grid grid-cols-3 gap-2 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-2.5"
+          >
+            {steps.map((s) => {
+              const done = currentStep > s.num || (s.num === 3 && (confirmedSummary || treatmentAppliedSummary));
+              const active = currentStep === s.num;
+              return (
+                <li
+                  key={s.num}
+                  className={`flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold transition-colors ${
+                    done
+                      ? 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#A9CBB2]'
+                      : active
+                      ? 'bg-[#F9E8B2]/80 dark:bg-[#2F2813] text-[#3D2E06] dark:text-[#F6DC8C]'
+                      : 'text-[#526057] dark:text-[#9BB39E]'
+                  }`}
+                >
+                  <span className="font-mono-tabular w-5 h-5 rounded-full border border-current flex items-center justify-center text-[10px] shrink-0">
+                    {done ? '✓' : s.num}
+                  </span>
+                  <span className="truncate">{s.label}</span>
+                </li>
+              );
+            })}
+          </ol>
+        );
+      })()}
+
       {/* Camera Viewport + Compression + Capture Controls */}
-      <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-5">
+      <section className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-5">
         {mode === 'diagnose' && plants.length > 0 && (
-          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
-                Link diagnosis to one of your plants (optional)
+                {language === 'hi'
+                  ? 'इस जांच को अपने किसी पौधे से जोड़ें (वैकल्पिक)'
+                  : 'Link diagnosis to one of your plants (optional)'}
               </p>
               <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
-                Allows one-tap treatment plan & automatic schedule updates on that plant.
+                {language === 'hi'
+                  ? 'इससे एक टैप में उपचार योजना और शेड्यूल अपडेट हो जाता है।'
+                  : 'Allows one-tap treatment plan & automatic schedule updates on that plant.'}
               </p>
             </div>
             <select
-              aria-label="Target plant for diagnosis"
+              aria-label={language === 'hi' ? 'जांच के लिए पौधा चुनें' : 'Target plant for diagnosis'}
               value={targetPlantId}
               onChange={(e) => setTargetPlantId(e.target.value)}
-              className="rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-medium min-h-[42px]"
+              className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-medium min-h-[48px]"
             >
-              <option value="">Unknown / General Leaf Check</option>
+              <option value="">
+                {language === 'hi' ? 'सामान्य पत्ती जांच' : 'Unknown / General Leaf Check'}
+              </option>
               {plants.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.localizedCommonName || p.commonName} ({p.confirmedLocation})
@@ -1252,16 +1345,22 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             <button
               type="button"
               onClick={() => void handleOpenCamera()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[44px]"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-4 py-3 text-sm font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px]"
             >
               <Camera className="w-4 h-4" />
-              <span>{cameraActive ? 'Restart Camera' : t('identify.openCamera')}</span>
+              <span>
+                {cameraActive
+                  ? language === 'hi'
+                    ? 'कैमरा पुनः चालू करें'
+                    : 'Restart Camera'
+                  : t('identify.openCamera')}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-4 py-3 text-sm font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#F3EFE6] dark:hover:bg-[#223028] min-h-[44px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-4 py-3 text-sm font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#E4EAD9] dark:hover:bg-[#223028] min-h-[48px]"
             >
               <Upload className="w-4 h-4" />
               <span>{t('identify.uploadPhoto')}</span>
@@ -1278,7 +1377,11 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
           <div className="flex items-center gap-2 text-[11px] text-[#526057] dark:text-[#9BB39E]">
             <ShieldCheck className="w-3.5 h-3.5 text-[#1F4E3D] dark:text-[#9BB39E]" />
-            <span>Compressed local upload · Private session</span>
+            <span>
+              {language === 'hi'
+                ? 'कम्प्रेस्ड लोकल अपलोड · निजी सत्र'
+                : 'Compressed local upload · Private session'}
+            </span>
           </div>
         </div>
 
@@ -1295,24 +1398,29 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2 pointer-events-none">
                 <span className="rounded-md bg-black/70 px-2.5 py-1 text-[11px] font-medium text-[#FAF8F3]">
                   {mode === 'identify'
-                    ? 'Frame full plant or 2–3 clear leaves'
+                    ? language === 'hi'
+                      ? 'पूरा पौधा या 2–3 स्पष्ट पत्तियाँ फ़्रेम में रखें'
+                      : 'Frame full plant or 2–3 clear leaves'
+                    : language === 'hi'
+                    ? 'प्रभावित पत्तियों, निचली सतह या मिट्टी के पास ज़ूम करें'
                     : 'Zoom in on affected leaves, undersides, or soil'}
                 </span>
                 <button
                   type="button"
                   onClick={handleToggleFacing}
-                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-lg bg-black/75 px-3 py-1.5 text-xs font-medium text-[#FAF8F3] min-h-[38px]"
+                  className="pointer-events-auto inline-flex items-center gap-1.5 rounded-xl bg-black/75 px-3.5 py-2 text-xs font-medium text-[#FAF8F3] min-h-[48px]"
                 >
-                  <SwitchCamera className="w-3.5 h-3.5" />
-                  <span>Flip</span>
+                  <SwitchCamera className="w-4 h-4" />
+                  <span>{language === 'hi' ? 'पलटें' : 'Flip'}</span>
                 </button>
               </div>
             </div>
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
+                data-sound="none"
                 onClick={handleCapture}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-5 py-2.5 text-sm font-semibold text-[#FAF8F3] min-h-[44px]"
+                className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-5 py-2.5 text-sm font-semibold text-[#F7F3E8] min-h-[48px]"
               >
                 <Camera className="w-4 h-4" />
                 <span>{t('identify.capture')}</span>
@@ -1320,7 +1428,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               <button
                 type="button"
                 onClick={stopCamera}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-4 py-2.5 text-sm font-medium min-h-[44px]"
+                className="inline-flex items-center gap-2 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] px-4 py-2.5 text-sm font-medium min-h-[48px]"
               >
                 <X className="w-4 h-4" />
                 <span>{t('identify.cancel')}</span>

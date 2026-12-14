@@ -212,6 +212,7 @@ export const PlantImage: React.FC<PlantImageProps> = ({
   }, [catalogImageUrl]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const imgElRef = useRef<HTMLImageElement | null>(null);
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const initialImmediate = privateStoragePath
     ? null
@@ -221,6 +222,7 @@ export const PlantImage: React.FC<PlantImageProps> = ({
   const [imgLoaded, setImgLoaded] = useState<boolean>(false);
   const [allExhausted, setAllExhausted] = useState<boolean>(false);
   const [inView, setInView] = useState<boolean>(!lazy || Boolean(initialImmediate));
+  const currentSrcRef = useRef<string | null>(initialImmediate?.imageUrl || null);
   const notifiedUrlRef = useRef<string | null>(null);
   const onResolvedUrlRef = useRef(onResolvedUrl);
   const onResolvedImageRef = useRef(onResolvedImage);
@@ -229,12 +231,27 @@ export const PlantImage: React.FC<PlantImageProps> = ({
 
   const failedUrlsKey = useMemo(() => failedUrls.join('|'), [failedUrls]);
 
-  // Reset cascade whenever plant identity or provided URLs change
+  // Reset cascade whenever plant identity or provided URLs change, without stranding
+  // imgLoaded=false when parent caching echoes back the exact same already-loaded URL.
   useEffect(() => {
-    setFailedUrls([]);
     const imm = privateStoragePath
       ? null
       : getImmediatePlantImage(cleanCommon, cleanSci, userPhotoUrl, effectiveCatalogUrl);
+    const nextSrc = imm?.imageUrl || null;
+    const sameActiveSrc = Boolean(nextSrc && currentSrcRef.current && nextSrc === currentSrcRef.current);
+
+    if (sameActiveSrc && imm) {
+      setResolved(imm);
+      setAllExhausted(false);
+      setIsResolving(false);
+      setInView(true);
+      if (imgElRef.current && imgElRef.current.complete && imgElRef.current.naturalWidth > 0) {
+        setImgLoaded(true);
+      }
+      return;
+    }
+
+    setFailedUrls([]);
     setResolved(imm);
     setAllExhausted(false);
     setImgLoaded(false);
@@ -248,6 +265,11 @@ export const PlantImage: React.FC<PlantImageProps> = ({
   useEffect(() => {
     if (inView || !lazy) return;
     if (typeof IntersectionObserver === 'undefined' || !containerRef.current) {
+      setInView(true);
+      return;
+    }
+    const rect = containerRef.current.getBoundingClientRect();
+    if (rect.height > 0 && rect.top < window.innerHeight + 220 && rect.bottom > -220) {
       setInView(true);
       return;
     }
@@ -292,6 +314,14 @@ export const PlantImage: React.FC<PlantImageProps> = ({
             source: 'user_photo',
             cached: true,
           });
+          if (
+            currentSrcRef.current === signedUrl &&
+            imgElRef.current &&
+            imgElRef.current.complete &&
+            imgElRef.current.naturalWidth > 0
+          ) {
+            setImgLoaded(true);
+          }
           setAllExhausted(false);
           setIsResolving(false);
           // Intentionally do NOT call onResolvedUrl with an expiring signed URL so DB keeps the storage path
@@ -317,6 +347,14 @@ export const PlantImage: React.FC<PlantImageProps> = ({
     );
     if (imm && imm.imageUrl) {
       setResolved(imm);
+      if (
+        currentSrcRef.current === imm.imageUrl &&
+        imgElRef.current &&
+        imgElRef.current.complete &&
+        imgElRef.current.naturalWidth > 0
+      ) {
+        setImgLoaded(true);
+      }
       setAllExhausted(false);
       setIsResolving(false);
       if (
@@ -344,31 +382,46 @@ export const PlantImage: React.FC<PlantImageProps> = ({
         category: cleanCat,
         excludeUrls: failedUrls,
       },
-    ).then((result) => {
-      if (cancelled) return;
-      if (
-        result.imageUrl &&
-        result.source !== 'botanical_svg' &&
-        !isPlaceholderCatalogImage(result.imageUrl) &&
-        !failedUrls.includes(result.imageUrl)
-      ) {
-        setResolved(result);
-        setAllExhausted(false);
+    )
+      .then((result) => {
+        if (cancelled) return;
         if (
-          !result.imageUrl.includes('/storage/v1/object/sign/') &&
-          !result.imageUrl.startsWith('data:image/') &&
-          notifiedUrlRef.current !== result.imageUrl
+          result.imageUrl &&
+          result.source !== 'botanical_svg' &&
+          !isPlaceholderCatalogImage(result.imageUrl) &&
+          !failedUrls.includes(result.imageUrl)
         ) {
-          notifiedUrlRef.current = result.imageUrl;
-          onResolvedUrlRef.current?.(result.imageUrl);
-          onResolvedImageRef.current?.(result);
+          setResolved(result);
+          if (
+            currentSrcRef.current === result.imageUrl &&
+            imgElRef.current &&
+            imgElRef.current.complete &&
+            imgElRef.current.naturalWidth > 0
+          ) {
+            setImgLoaded(true);
+          }
+          setAllExhausted(false);
+          if (
+            !result.imageUrl.includes('/storage/v1/object/sign/') &&
+            !result.imageUrl.startsWith('data:image/') &&
+            notifiedUrlRef.current !== result.imageUrl
+          ) {
+            notifiedUrlRef.current = result.imageUrl;
+            onResolvedUrlRef.current?.(result.imageUrl);
+            onResolvedImageRef.current?.(result);
+          }
+        } else {
+          setResolved(null);
+          setAllExhausted(true);
         }
-      } else {
+        setIsResolving(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
         setResolved(null);
         setAllExhausted(true);
-      }
-      setIsResolving(false);
-    });
+        setIsResolving(false);
+      });
 
     return () => {
       cancelled = true;
@@ -385,15 +438,37 @@ export const PlantImage: React.FC<PlantImageProps> = ({
     failedUrlsKey,
   ]);
 
+  const src = resolved?.imageUrl || null;
+  const variant = pickArtVariant(category, commonName);
+  const showFallbackSvg = allExhausted || (!isResolving && !src);
+
   const handleImgRef = useCallback((el: HTMLImageElement | null) => {
+    imgElRef.current = el;
     if (el && el.complete && el.naturalWidth > 0) {
       setImgLoaded(true);
     }
   }, []);
 
-  const src = resolved?.imageUrl || null;
-  const variant = pickArtVariant(category, commonName);
-  const showFallbackSvg = allExhausted || (!isResolving && !src);
+  // Sync currentSrcRef and immediately mark already-cached/complete images as loaded
+  useEffect(() => {
+    currentSrcRef.current = src;
+    if (!src) return;
+    const el = imgElRef.current;
+    if (el && el.complete && el.naturalWidth > 0) {
+      setImgLoaded(true);
+    }
+  }, [src]);
+
+  // Hard 8-second cap so loading state always ends in a loaded photo or the fallback illustration
+  useEffect(() => {
+    if (!inView || showFallbackSvg || (!isResolving && imgLoaded)) return;
+    const timer = window.setTimeout(() => {
+      setIsResolving(false);
+      setResolved(null);
+      setAllExhausted(true);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [inView, showFallbackSvg, isResolving, imgLoaded, src, failedUrlsKey]);
 
   // If caller already passes explicit height/aspect in className (e.g. "w-12 h-12" or "aspect-square"), honor caller unless default aspect requested cleanly
   const hasExplicitSizing = /\b(aspect-|h-\d+|h-full)\b/.test(className);

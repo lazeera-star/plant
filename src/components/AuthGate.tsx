@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
+  FileText,
   Globe,
+  KeyRound,
   Leaf,
   Lock,
   Mail,
@@ -20,33 +22,47 @@ import {
   signInWithSupabaseEmail,
   signInWithSupabaseGoogle,
   signOutSupabase,
-  signUpWithSupabaseEmail,
+  signUpWithBetaInviteCode,
 } from '../lib/supabase';
 import type { SupportedLanguage, ThemePreference } from '../types';
+import { PrivacyNoticePage } from './PrivacyNoticePage';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthGateProps {
   user: User | null;
+  betaInviteRequired?: boolean;
+  betaCheckError?: string | null;
   language: SupportedLanguage;
   onChangeLanguage: (lang: SupportedLanguage) => void;
   theme: ThemePreference;
   onChangeTheme: (theme: ThemePreference) => void;
   onVerifiedRefresh?: () => Promise<void>;
+  onAuthorizeBetaInvite?: (inviteCode: string) => Promise<void>;
+  onRetryBetaStatus?: () => Promise<void>;
+  onCancelBetaInvite?: () => Promise<void>;
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   user,
+  betaInviteRequired = false,
+  betaCheckError = null,
   language,
   onChangeLanguage,
   theme,
   onChangeTheme,
   onVerifiedRefresh,
+  onAuthorizeBetaInvite,
+  onRetryBetaStatus,
+  onCancelBetaInvite,
 }) => {
   const { t } = useTranslation();
+  const isHi = language === 'hi';
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
+  const [showPrivacyNotice, setShowPrivacyNotice] = useState(false);
   const [pendingConfirmationEmail, setPendingConfirmationEmail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,12 +88,26 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setInfo(null);
     try {
       if (mode === 'signup') {
+        if (!inviteCode.trim()) {
+          setError(
+            isHi
+              ? 'क्लोज़्ड बीटा में शामिल होने के लिए एक मान्य आमंत्रण कोड दर्ज करें।'
+              : 'Please enter a valid closed beta invite code to create an account.',
+          );
+          setBusy(false);
+          return;
+        }
         if (password.length < 8) {
           setError(t('auth.passwordMinHint'));
           setBusy(false);
           return;
         }
-        const res = await signUpWithSupabaseEmail(email.trim(), password, displayName.trim());
+        const res = await signUpWithBetaInviteCode({
+          email: email.trim(),
+          password,
+          displayName: displayName.trim(),
+          inviteCode: inviteCode.trim(),
+        });
         if (res.needsEmailConfirmation) {
           setPendingConfirmationEmail(email.trim());
           setInfo(t('auth.verifySubtitle'));
@@ -109,6 +139,145 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       setBusy(false);
     }
   };
+
+  // Closed-beta invite gate for brand-new Google OAuth accounts (existing authorized users bypass this)
+  if (betaInviteRequired && user) {
+    return (
+      <div className="min-h-[100dvh] bg-[#FAF8F3] dark:bg-[#111714] flex items-center justify-center p-4 sm:p-6">
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="max-w-md w-full rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-8 space-y-5"
+        >
+          <div className="flex items-center gap-3 text-[#1F4E3D] dark:text-[#9BB39E]">
+            <ShieldCheck className="w-6 h-6 shrink-0" />
+            <h1 className="font-display text-2xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+              {isHi ? 'बीटा आमंत्रण कोड आवश्यक है' : 'Closed Beta Invite Required'}
+            </h1>
+          </div>
+          <p className="text-sm text-[#526057] dark:text-[#B9C5BD] leading-relaxed">
+            {isHi
+              ? `इस Google खाते (${user.email || ''}) को पहली बार सक्रिय करने के लिए अपना क्लोज़्ड-बीटा आमंत्रण कोड दर्ज करें।`
+              : `Enter your single-use closed-beta invite code to activate this new Google account (${user.email || ''}). Existing beta members sign in directly without a code.`}
+          </p>
+
+          {betaCheckError && (
+            <div className="rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] p-3 text-xs text-[#C26A4A] space-y-2">
+              <p>{betaCheckError}</p>
+              {onRetryBetaStatus && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      await onRetryBetaStatus();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : t('auth.authErrorGeneric'));
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 font-semibold underline"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{isHi ? 'पुनः प्रयास करें' : 'Retry verification'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!inviteCode.trim()) {
+                setError(
+                  isHi
+                    ? 'कृपया एक मान्य आमंत्रण कोड दर्ज करें।'
+                    : 'Please enter a valid closed beta invite code.',
+                );
+                return;
+              }
+              if (!onAuthorizeBetaInvite) return;
+              setBusy(true);
+              setError(null);
+              try {
+                await onAuthorizeBetaInvite(inviteCode.trim());
+              } catch (err) {
+                setError(err instanceof Error ? err.message : t('auth.authErrorGeneric'));
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="space-y-3.5"
+          >
+            <div>
+              <label
+                htmlFor="oauth-beta-invite-code"
+                className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
+              >
+                {isHi ? 'बीटा आमंत्रण कोड (आवश्यक)' : 'Beta Invite Code (required)'}
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-[#6B7A71] dark:text-[#9BB39E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="oauth-beta-invite-code"
+                  data-testid="oauth-beta-invite-input"
+                  type="text"
+                  required
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  placeholder="BETA-XXXX-XXXX-XXXX"
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] pl-10 pr-3.5 py-2.5 text-sm font-mono-tabular tracking-wide uppercase text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                />
+              </div>
+            </div>
+
+            {error && (
+              <div className="rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] p-3 text-xs text-[#C26A4A]">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              data-testid="oauth-beta-invite-submit"
+              disabled={busy}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[48px] disabled:opacity-60"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>{isHi ? 'आमंत्रण कोड सत्यापित करें' : 'Activate Google Account'}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="oauth-beta-invite-cancel"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  if (onCancelBetaInvite) {
+                    await onCancelBetaInvite();
+                  } else {
+                    await signOutSupabase('local');
+                  }
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-4 py-2.5 text-sm font-medium text-[#1D2923] dark:text-[#F3EFE6] min-h-[44px]"
+            >
+              {isHi ? 'रद्द करें और साइन आउट करें' : 'Cancel & Sign Out'}
+            </button>
+          </form>
+        </motion.div>
+      </div>
+    );
+  }
 
   // Pending email confirmation state after Supabase signUp
   if (pendingConfirmationEmail && !user) {
@@ -292,7 +461,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
               <ShieldCheck className="w-4 h-4" />
-              <span>Supabase Authenticated Account</span>
+              <span>{isHi ? 'क्लोज़्ड बीटा · केवल आमंत्रण द्वारा' : 'Closed Beta · Invite-Only Sign-Up'}</span>
             </div>
             <p className="text-sm text-[#526057] dark:text-[#B9C5BD] leading-relaxed">
               {t('auth.welcomeSubtitle')}
@@ -312,21 +481,6 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={busy || !isSupabaseConfigured}
-            onClick={() => void handleGoogle()}
-            className="w-full flex items-center justify-center gap-3 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] transition-colors min-h-[48px] disabled:opacity-60"
-          >
-            <span>{t('auth.continueGoogle')}</span>
-          </button>
-
-          <div className="relative flex items-center py-1">
-            <div className="flex-grow border-t border-[#E4DDD0] dark:border-[#2A3830]" />
-            <span className="mx-3 text-xs text-[#6B7A71] dark:text-[#9BB39E]">or</span>
-            <div className="flex-grow border-t border-[#E4DDD0] dark:border-[#2A3830]" />
-          </div>
-
           <div className="flex rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1">
             <button
               type="button"
@@ -334,7 +488,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 setMode('signin');
                 setError(null);
               }}
-              className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
+              className={`flex-1 rounded-lg py-2.5 text-xs font-semibold transition-colors min-h-[44px] ${
                 mode === 'signin'
                   ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                   : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -348,7 +502,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 setMode('signup');
                 setError(null);
               }}
-              className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
+              className={`flex-1 rounded-lg py-2.5 text-xs font-semibold transition-colors min-h-[44px] ${
                 mode === 'signup'
                   ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                   : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -358,20 +512,70 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             </button>
           </div>
 
+          {mode === 'signin' && (
+            <>
+              <button
+                type="button"
+                disabled={busy || !isSupabaseConfigured}
+                onClick={() => void handleGoogle()}
+                className="w-full flex items-center justify-center gap-3 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] transition-colors min-h-[48px] disabled:opacity-60"
+              >
+                <span>{t('auth.continueGoogle')}</span>
+              </button>
+
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-[#E4DDD0] dark:border-[#2A3830]" />
+                <span className="mx-3 text-xs text-[#6B7A71] dark:text-[#9BB39E]">or</span>
+                <div className="flex-grow border-t border-[#E4DDD0] dark:border-[#2A3830]" />
+              </div>
+            </>
+          )}
+
           <form onSubmit={(e) => void handleEmailAuth(e)} className="space-y-3.5">
             {mode === 'signup' && (
-              <div>
-                <label className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1">
-                  {t('auth.nameLabel')}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[44px]"
-                />
-              </div>
+              <>
+                <div>
+                  <label
+                    htmlFor="beta-invite-code"
+                    className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
+                  >
+                    {isHi ? 'बीटा आमंत्रण कोड (आवश्यक)' : 'Beta Invite Code (required)'}
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#6B7A71] dark:text-[#9BB39E] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="beta-invite-code"
+                      data-testid="beta-invite-code-input"
+                      type="text"
+                      required
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                      placeholder="PLANT-FERN-7429"
+                      className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] pl-10 pr-3.5 py-2.5 text-sm font-mono-tabular tracking-wide uppercase text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#6B7A71] dark:text-[#9BB39E]">
+                    {isHi
+                      ? 'यह क्लोज़्ड बीटा है — नया खाता बनाने के लिए एक-बार उपयोग होने वाला आमंत्रण कोड चाहिए।'
+                      : 'Closed beta — a single-use friend invite code is verified on the server before creating your account.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1">
+                    {t('auth.nameLabel')}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                  />
+                </div>
+              </>
             )}
 
             <div>
@@ -383,7 +587,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[44px]"
+                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
               />
             </div>
 
@@ -397,7 +601,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 minLength={8}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[44px]"
+                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
               />
               {mode === 'signup' && (
                 <p className="mt-1 text-[11px] text-[#6B7A71] dark:text-[#9BB39E]">
@@ -420,27 +624,44 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             <button
               type="submit"
               disabled={busy || !isSupabaseConfigured}
-              className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#1F4E3D] dark:border-[#9BB39E] px-4 py-2.5 text-sm font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] hover:bg-[#EBF0EA] dark:hover:bg-[#223028] transition-colors min-h-[44px] disabled:opacity-60"
+              className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#1F4E3D] dark:border-[#9BB39E] px-4 py-2.5 text-sm font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] hover:bg-[#EBF0EA] dark:hover:bg-[#223028] transition-colors min-h-[48px] disabled:opacity-60"
             >
               <Lock className="w-4 h-4" />
               <span>{mode === 'signin' ? t('auth.signInEmail') : t('auth.createAccount')}</span>
             </button>
 
-            {mode === 'signin' && (
-              <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="auth-privacy-notice-btn"
+                onClick={() => setShowPrivacyNotice(true)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1F4E3D] dark:text-[#9BB39E] hover:underline min-h-[40px]"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>{isHi ? 'गोपनीयता सूचना' : 'Privacy Notice'}</span>
+              </button>
+
+              {mode === 'signin' && (
                 <button
                   type="button"
                   disabled={!isSupabaseConfigured}
                   onClick={() => void handleReset()}
-                  className="text-xs text-[#526057] dark:text-[#B9C5BD] hover:underline"
+                  className="text-xs text-[#526057] dark:text-[#B9C5BD] hover:underline min-h-[40px]"
                 >
                   {t('auth.forgotPassword')}
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </form>
         </section>
       </main>
+
+      {showPrivacyNotice && (
+        <PrivacyNoticePage
+          language={language}
+          onClose={() => setShowPrivacyNotice(false)}
+        />
+      )}
     </div>
   );
 };

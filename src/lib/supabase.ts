@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
+import { apiFetchJson } from './apiClient';
 import type { UserSchedule } from '../types.ts';
 
 function readEnv(key: string): string {
@@ -80,14 +81,122 @@ export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> 
   };
 }
 
-export async function signInWithSupabaseGoogle(): Promise<void> {
+const PENDING_OAUTH_INVITE_KEY = 'plantify_pending_oauth_invite';
+
+export function setPendingOAuthInviteCode(code: string): void {
+  if (typeof window === 'undefined') return;
+  const cleaned = code.trim().toUpperCase();
+  try {
+    if (cleaned) {
+      window.sessionStorage.setItem(PENDING_OAUTH_INVITE_KEY, cleaned);
+    } else {
+      window.sessionStorage.removeItem(PENDING_OAUTH_INVITE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getPendingOAuthInviteCode(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return (window.sessionStorage.getItem(PENDING_OAUTH_INVITE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function clearPendingOAuthInviteCode(): void {
+  setPendingOAuthInviteCode('');
+}
+
+export function isOAuthOnlySupabaseUser(user: User | null | undefined): boolean {
+  if (!user) return false;
+  const appMeta = (user.app_metadata || {}) as { provider?: unknown; providers?: unknown };
+  const appProvider = typeof appMeta.provider === 'string' ? appMeta.provider.trim().toLowerCase() : '';
+  const appProviders = Array.isArray(appMeta.providers)
+    ? appMeta.providers.map((p) => String(p).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const identityProviders = Array.isArray(user.identities)
+    ? user.identities
+        .map((entry) => (typeof entry?.provider === 'string' ? entry.provider.trim().toLowerCase() : ''))
+        .filter(Boolean)
+    : [];
+  const allProviders = Array.from(
+    new Set([...appProviders, ...identityProviders, ...(appProvider ? [appProvider] : [])]),
+  );
+  return (
+    allProviders.length > 0 &&
+    allProviders.some((p) => p !== 'email' && p !== 'phone') &&
+    !allProviders.includes('email')
+  );
+}
+
+export async function signInWithSupabaseGoogle(inviteCode?: string): Promise<void> {
   const client = requireSupabaseClient();
+  if (inviteCode && inviteCode.trim()) {
+    setPendingOAuthInviteCode(inviteCode);
+  }
   const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
   const { error } = await client.auth.signInWithOAuth({
     provider: 'google',
     options: redirectTo ? { redirectTo } : undefined,
   });
   if (error) throw error;
+}
+
+export async function checkBetaAccessStatus(): Promise<{
+  authorized: boolean;
+  reason: string;
+  isOAuthUser: boolean;
+  emailVerified: boolean;
+}> {
+  const headers = await getSupabaseAuthHeaders();
+  return apiFetchJson<{
+    authorized: boolean;
+    reason: string;
+    isOAuthUser: boolean;
+    emailVerified: boolean;
+  }>('/api/auth/beta-status', {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      ...headers,
+    },
+    timeoutMs: 8000,
+  });
+}
+
+export async function authorizeOAuthBetaInvite(inviteCode: string): Promise<{
+  authorized: boolean;
+  inviteRedeemed: boolean;
+}> {
+  const headers = await getSupabaseAuthHeaders();
+  return apiFetchJson<{
+    authorized: boolean;
+    inviteRedeemed: boolean;
+  }>('/api/auth/beta-authorize', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      ...headers,
+    },
+    body: JSON.stringify({ inviteCode: inviteCode.trim() }),
+    timeoutMs: 8000,
+  });
+}
+
+export async function cancelPendingBetaOAuth(): Promise<{ cancelled: boolean; deleted: boolean }> {
+  const headers = await getSupabaseAuthHeaders();
+  return apiFetchJson<{ cancelled: boolean; deleted: boolean }>('/api/auth/beta-cancel', {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      ...headers,
+    },
+    body: JSON.stringify({}),
+    timeoutMs: 8000,
+  });
 }
 
 export async function signInWithSupabaseEmail(email: string, password: string): Promise<User> {
@@ -99,6 +208,52 @@ export async function signInWithSupabaseEmail(email: string, password: string): 
   if (error) throw error;
   if (!data.user) throw new Error('Sign-in succeeded without a user session.');
   return data.user;
+}
+
+export async function signUpWithBetaInviteCode(params: {
+  email: string;
+  password: string;
+  displayName: string;
+  inviteCode: string;
+}): Promise<{ user: User | null; needsEmailConfirmation: boolean }> {
+  const client = requireSupabaseClient();
+  const result = await apiFetchJson<{
+    needsEmailConfirmation: boolean;
+    inviteRedeemed: boolean;
+    session?: {
+      access_token: string;
+      refresh_token: string;
+    };
+  }>('/api/auth/signup', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      email: params.email.trim(),
+      password: params.password,
+      displayName: params.displayName.trim(),
+      inviteCode: params.inviteCode.trim(),
+    }),
+  });
+
+  if (result.session?.access_token && result.session?.refresh_token) {
+    const { data, error } = await client.auth.setSession({
+      access_token: result.session.access_token,
+      refresh_token: result.session.refresh_token,
+    });
+    if (error) throw error;
+    return {
+      user: data.user ?? null,
+      needsEmailConfirmation: false,
+    };
+  }
+
+  return {
+    user: null,
+    needsEmailConfirmation: Boolean(result.needsEmailConfirmation),
+  };
 }
 
 export async function signUpWithSupabaseEmail(

@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { requireAuth, revokeSessionsForUid, type AuthenticatedRequest } from './server/auth.ts';
+import {
+  markUserBetaAuthorized,
+  requireAuth,
+  revokeSessionsForUid,
+  type AuthenticatedRequest,
+} from './server/auth.ts';
 import {
   askPlantAssistant,
   explainSimplyWithGemini,
@@ -39,12 +44,21 @@ import {
   exportAuthenticatedUserData,
 } from './server/accountPrivacy.ts';
 import {
+  authorizeOAuthUserWithInvite,
+  BetaInviteError,
+  cancelUnauthorizedOAuthSignup,
+  checkUserBetaAuthorization,
+  redeemBetaInviteCode,
+  signUpWithBetaInvite,
+} from './server/invites.ts';
+import {
   aiCareGuideBodySchema,
   aiChatBodySchema,
   aiDiagnoseBodySchema,
   aiExplainBodySchema,
   aiIdentifyBodySchema,
   aiResearchBodySchema,
+  betaSignupBodySchema,
   catalogSearchBodySchema,
   deleteAccountBodySchema,
   emptyQuerySchema,
@@ -52,6 +66,7 @@ import {
   plannerReplanBodySchema,
   plantImageQuerySchema,
   ragIndexBodySchema,
+  redeemInviteBodySchema,
   revokeSessionsBodySchema,
   storageSignedUrlQuerySchema,
   validateRequestInput,
@@ -129,10 +144,21 @@ export function createApp() {
   // Explicit Origin check against APP_URL on state-changing API requests
   app.use('/api', originCheckMiddleware);
 
+  const apiIpRateLimit = createIpBackstopRateLimiter('api', 120, 60_000);
+  const signupIpRateLimit = createIpBackstopRateLimiter('beta-signup', 10, 15 * 60_000);
   const aiRateLimit = createRateLimiter('ai', 20, 60_000);
   const aiIpBackstop = createIpBackstopRateLimiter('ai', 30, 60_000);
   const securityRateLimit = createRateLimiter('security', 15, 60_000);
   const geminiGuards = [aiIpBackstop, requireAuth, aiRateLimit, geminiDailyQuotaMiddleware] as const;
+
+  // Global per-IP rate limit across all /api/* routes except /api/health
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    apiIpRateLimit(req, res, next);
+  });
 
   function extractValidatedImages(body: {
     images?: Array<{ base64: string; mimeType?: string }>;
@@ -180,6 +206,149 @@ export function createApp() {
       sendJsonError(res, 500, 'INTERNAL_ERROR', msg);
     }
   });
+
+  // ---------------------------------------------------------------------------
+  // Closed-Beta Invite-Only Sign-Up & Authenticated Invite Redemption
+  // ---------------------------------------------------------------------------
+  app.post('/api/auth/signup', signupIpRateLimit, async (req: Request, res: Response) => {
+    try {
+      const body = validateRequestInput(betaSignupBodySchema, req.body, res, 'VALIDATION_ERROR');
+      if (!body) return;
+
+      const result = await signUpWithBetaInvite({
+        email: body.email,
+        password: body.password,
+        displayName: body.displayName,
+        inviteCode: body.inviteCode,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      sendJsonOk(res, result, 201);
+    } catch (err) {
+      if (err instanceof BetaInviteError) {
+        sendJsonError(res, err.statusCode, err.code, err.message);
+        return;
+      }
+      sendJsonError(res, 500, 'SIGNUP_FAILED', 'Unable to complete sign-up right now.');
+    }
+  });
+
+  app.post(
+    '/api/invites/redeem',
+    requireAuth,
+    securityRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = validateRequestInput(redeemInviteBodySchema, req.body, res, 'VALIDATION_ERROR');
+        if (!body) return;
+
+        const result = await redeemBetaInviteCode({
+          inviteCode: body.inviteCode,
+          authHeader: req.headers.authorization,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, result);
+      } catch (err) {
+        if (err instanceof BetaInviteError) {
+          sendJsonError(res, err.statusCode, err.code, err.message);
+          return;
+        }
+        sendJsonError(res, 500, 'INVITE_REDEEM_FAILED', 'Unable to redeem invite code right now.');
+      }
+    },
+  );
+
+  app.get(
+    '/api/auth/beta-status',
+    requireAuth,
+    securityRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const validQuery = validateRequestInput(emptyQuerySchema, req.query, res, 'INVALID_QUERY');
+        if (!validQuery) return;
+
+        const authUser = req.authUser!;
+        const status = await checkUserBetaAuthorization({
+          userId: authUser.uid,
+          authHeader: req.headers.authorization,
+          userMetaInviteCode: authUser.inviteCode,
+          isOAuthUser: authUser.isOAuthUser,
+        });
+        if (status.authorized) {
+          markUserBetaAuthorized(authUser.uid);
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, {
+          authorized: status.authorized,
+          reason: status.reason,
+          isOAuthUser: Boolean(authUser.isOAuthUser),
+          emailVerified: authUser.emailVerified,
+        });
+      } catch (err) {
+        if (err instanceof BetaInviteError) {
+          sendJsonError(res, err.statusCode, err.code, err.message, {
+            retryable: err.statusCode >= 500,
+          });
+          return;
+        }
+        sendJsonError(res, 503, 'BETA_CHECK_UNAVAILABLE', 'Unable to verify closed-beta access right now.', {
+          retryable: true,
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/api/auth/beta-authorize',
+    requireAuth,
+    securityRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = validateRequestInput(redeemInviteBodySchema, req.body, res, 'VALIDATION_ERROR');
+        if (!body) return;
+
+        const authUser = req.authUser!;
+        const result = await authorizeOAuthUserWithInvite({
+          userId: authUser.uid,
+          authHeader: req.headers.authorization,
+          inviteCode: body.inviteCode,
+          displayName: authUser.displayName,
+        });
+        markUserBetaAuthorized(authUser.uid);
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, result);
+      } catch (err) {
+        if (err instanceof BetaInviteError) {
+          sendJsonError(res, err.statusCode, err.code, err.message);
+          return;
+        }
+        sendJsonError(res, 500, 'INVITE_REDEEM_FAILED', 'Unable to activate your invite code right now.');
+      }
+    },
+  );
+
+  app.post(
+    '/api/auth/beta-cancel',
+    requireAuth,
+    securityRateLimit,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const authUser = req.authUser!;
+        const result = await cancelUnauthorizedOAuthSignup({
+          userId: authUser.uid,
+          authHeader: req.headers.authorization,
+        });
+        revokeSessionsForUid(authUser.uid);
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonOk(res, { cancelled: true, deleted: result.deleted });
+      } catch (err) {
+        if (err instanceof BetaInviteError) {
+          sendJsonError(res, err.statusCode, err.code, err.message);
+          return;
+        }
+        sendJsonError(res, 500, 'BETA_CANCEL_FAILED', 'Unable to cancel pending sign-in right now.');
+      }
+    },
+  );
 
   const imageRateLimit = createRateLimiter('plant-image', 90, 60_000);
   const imageIpBackstop = createIpBackstopRateLimiter('plant-image', 120, 60_000);
@@ -399,19 +568,25 @@ export function createApp() {
 
       const cleanName = sanitizeText(body.commonName ?? body.plantName, 140).trim();
       const cleanSci = sanitizeText(body.scientificName, 160).trim();
-      if ((!cleanName || cleanName.length < 2) && (!cleanSci || cleanSci.length < 2)) {
+      const cleanId = sanitizeText(body.plantId ?? body.id, 140).trim();
+      if (
+        (!cleanName || cleanName.length < 2) &&
+        (!cleanSci || cleanSci.length < 2) &&
+        (!cleanId || cleanId.length < 2)
+      ) {
         sendJsonError(
           res,
           400,
           'INVALID_QUERY',
-          'Provide a plant common name or scientific name (at least 2 characters) to auto-fill care rules.',
+          'Provide a plant name, scientific name, or plant id (at least 2 characters) to load care rules.',
         );
         return;
       }
 
       const lang: 'en' | 'hi' = body.language === 'hi' ? 'hi' : 'en';
       const guide = await generatePlantCareGuideWithGemini({
-        commonName: cleanName || cleanSci,
+        plantId: cleanId || undefined,
+        commonName: cleanName || cleanSci || cleanId,
         scientificName: cleanSci || undefined,
         category: body.category ? sanitizeText(body.category, 80) : undefined,
         environmentNote: body.environmentNote ? sanitizeText(body.environmentNote, 200) : undefined,
@@ -708,12 +883,20 @@ export function createApp() {
       if (!query) return;
       const { lat, lon } = query;
       const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}&zoom=10`;
-      const resp = await fetch(url, {
-        headers: {
-          'User-Agent': 'PLANTIFY-Botanical-App/1.0',
-          Accept: 'application/json',
-        },
-      });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch(url, {
+          headers: {
+            'User-Agent': 'PLANTIFY-Botanical-App/1.0',
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
       if (!resp.ok) {
         sendJsonError(res, 502, 'LOCATION_UPSTREAM_ERROR', 'Unable to resolve city from coordinates.');
         return;
@@ -739,7 +922,13 @@ export function createApp() {
         country,
         displayLocation: parts.join(', ').slice(0, 120),
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+        sendJsonError(res, 504, 'LOCATION_TIMEOUT', 'Location lookup timed out. Please try again.', {
+          retryable: true,
+        });
+        return;
+      }
       sendJsonError(res, 502, 'LOCATION_UPSTREAM_ERROR', 'Location lookup failed.');
     }
   });
@@ -869,10 +1058,10 @@ export function createApp() {
   });
 
   // ---------------------------------------------------------------------------
-  // Unknown /api/* routes MUST always return JSON 404 (never index.html)
+  // Unknown /api and /api/* routes MUST always return JSON 404 (never index.html)
   // ---------------------------------------------------------------------------
-  app.all('/api/*', (req: Request, res: Response) => {
-    sendJsonError(res, 404, 'NOT_FOUND', `API endpoint not found: ${req.method} ${req.originalUrl}`);
+  app.use('/api', (req: Request, res: Response) => {
+    sendJsonError(res, 404, 'not_found', `API endpoint not found: ${req.method} ${req.originalUrl}`);
   });
 
   // Express JSON Error Handler for body-parser / payload errors under /api/*
@@ -902,6 +1091,35 @@ export function createApp() {
   });
 
   return app;
+}
+
+export function listRegisteredApiRoutes(
+  app: express.Express,
+): Array<{ method: string; path: string }> {
+  const routes: Array<{ method: string; path: string }> = [];
+  const stack = (
+    app as unknown as {
+      _router?: {
+        stack?: Array<{
+          route?: { path?: string; methods?: Record<string, boolean> };
+        }>;
+      };
+    }
+  )._router?.stack;
+
+  if (!Array.isArray(stack)) return routes;
+
+  for (const layer of stack) {
+    const routePath = layer.route?.path;
+    const methods = layer.route?.methods;
+    if (typeof routePath !== 'string' || !routePath.startsWith('/api') || !methods) continue;
+    for (const [method, enabled] of Object.entries(methods)) {
+      if (enabled) {
+        routes.push({ method: method.toUpperCase(), path: routePath });
+      }
+    }
+  }
+  return routes;
 }
 
 async function startServer() {
@@ -976,16 +1194,31 @@ export class ErrorOverlay extends (typeof HTMLElement !== 'undefined' ? HTMLElem
       });
     }
 
-    app.use(vite.middlewares);
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) {
+        sendJsonError(res, 404, 'not_found', `API endpoint not found: ${req.method} ${req.originalUrl}`);
+        return;
+      }
+      vite.middlewares(req, res, next);
+    });
   } else {
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path === '/api' || req.path.startsWith('/api/')) {
+        sendJsonError(res, 404, 'not_found', `API endpoint not found: ${req.method} ${req.originalUrl}`);
+        return;
+      }
       res.sendFile(distIndexPath);
     });
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`PLANTIFY server listening on http://0.0.0.0:${PORT}`);
+    if (process.env.NODE_ENV !== 'production') {
+      const apiRoutes = listRegisteredApiRoutes(app);
+      console.log('Registered API routes:');
+      console.table(apiRoutes);
+    }
   });
 }
 

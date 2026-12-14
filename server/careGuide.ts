@@ -19,10 +19,12 @@ import {
 } from './security.ts';
 import {
   lookupCachedCareGuide,
+  lookupPlantCatalogRow,
   normalizeCareGuideKey,
   saveCachedCareGuide,
   type CachedCareGuideRecord,
   type DataSourceTier,
+  type PlantCatalogRow,
 } from './supabaseCache.ts';
 
 const CARE_GUIDE_ZOD_SCHEMA = z.object({
@@ -153,6 +155,172 @@ function inferFallbackCategory(
   return 'indoor_foliage';
 }
 
+function buildPetSafety(
+  petSafe: boolean,
+  warnings: string[],
+  language: 'en' | 'hi',
+): CachedCareGuideRecord['petSafety'] {
+  const isHi = language === 'hi';
+  if (petSafe) {
+    return {
+      safe: true,
+      summary: isHi
+        ? 'आमतौर पर पालतू जानवरों के लिए सुरक्षित माना जाता है।'
+        : 'Generally considered pet-friendly for cats and dogs.',
+      warnings,
+    };
+  }
+  return {
+    safe: false,
+    summary:
+      warnings[0] ||
+      (isHi
+        ? 'पालतू जानवरों की पहुँच से दूर रखें।'
+        : 'Keep out of reach of curious pets.'),
+    warnings,
+  };
+}
+
+function buildCareSummary(params: {
+  commonName: string;
+  wateringDays: number;
+  sunlightSummary: string;
+  humidity: string;
+  language: 'en' | 'hi';
+}): string {
+  if (params.language === 'hi') {
+    return `${params.commonName}: ${params.sunlightSummary}, लगभग हर ${params.wateringDays} दिन पानी, और ${params.humidity} नमी में अच्छा बढ़ता है।`;
+  }
+  return `${params.commonName} thrives in ${params.sunlightSummary.toLowerCase()} with watering about every ${params.wateringDays} days and ${params.humidity} humidity.`;
+}
+
+function normalizeCareGuideFixedFields(guide: CachedCareGuideRecord): CachedCareGuideRecord {
+  const petSafety =
+    guide.petSafety || buildPetSafety(Boolean(guide.petSafe), guide.toxicityWarnings || [], guide.language);
+  const careSummary =
+    guide.careSummary ||
+    buildCareSummary({
+      commonName: guide.localizedCommonName || guide.commonName,
+      wateringDays: guide.watering.frequencyDays,
+      sunlightSummary: guide.sunlight.summary,
+      humidity: guide.humidity,
+      language: guide.language,
+    });
+  const estimated =
+    typeof guide.estimated === 'boolean'
+      ? guide.estimated
+      : guide.dataSourceTier === 'estimated_defaults';
+  return {
+    ...guide,
+    careSummary,
+    petSafety,
+    estimated,
+  };
+}
+
+function buildCatalogFallbackCareGuide(
+  row: PlantCatalogRow,
+  params: {
+    fallbackName: string;
+    language: 'en' | 'hi';
+  },
+): CachedCareGuideRecord {
+  const isHi = params.language === 'hi';
+  const commonName = sanitizeText(row.common_name || params.fallbackName, 140) || params.fallbackName;
+  const scientificName = sanitizeText(row.scientific_name || '', 160) || 'Species to confirm';
+  const base = buildSafeFallbackCareGuide({
+    commonName,
+    scientificName,
+    category: row.category,
+    language: params.language,
+  });
+
+  const waterDays =
+    typeof row.water_frequency_days === 'number' && Number.isFinite(row.water_frequency_days)
+      ? Math.max(1, Math.min(60, Math.round(row.water_frequency_days)))
+      : base.watering.frequencyDays;
+  const fertDays =
+    typeof row.fertilizing_interval_days === 'number' && Number.isFinite(row.fertilizing_interval_days)
+      ? Math.max(7, Math.min(180, Math.round(row.fertilizing_interval_days)))
+      : base.fertilization.frequencyDays;
+  const pruneDays =
+    typeof row.pruning_interval_days === 'number' && Number.isFinite(row.pruning_interval_days)
+      ? Math.max(14, Math.min(365, Math.round(row.pruning_interval_days)))
+      : base.pruning.intervalDays;
+  const lightNeeds =
+    row.light_needs === 'bright_direct' ||
+    row.light_needs === 'bright_indirect' ||
+    row.light_needs === 'medium' ||
+    row.light_needs === 'low'
+      ? row.light_needs
+      : base.lightNeeds;
+  const indoorOutdoor =
+    row.indoor_outdoor === 'indoor' ||
+    row.indoor_outdoor === 'outdoor' ||
+    row.indoor_outdoor === 'both'
+      ? row.indoor_outdoor
+      : base.indoorOutdoor;
+  const petSafe = typeof row.pet_safe === 'boolean' ? row.pet_safe : base.petSafe;
+  const toxicityWarnings =
+    row.toxicity_to_pets && row.toxicity_to_pets.trim()
+      ? [sanitizeText(row.toxicity_to_pets, 220)]
+      : petSafe
+      ? []
+      : base.toxicityWarnings;
+  const sunlightSummary = sanitizeText(row.light_description || '', 160) || base.sunlight.summary;
+  const humidity = sanitizeText(row.humidity || '', 80) || base.humidity;
+  const careSummary =
+    sanitizeText(row.care_summary || '', 360) ||
+    buildCareSummary({
+      commonName,
+      wateringDays: waterDays,
+      sunlightSummary,
+      humidity,
+      language: params.language,
+    });
+
+  return {
+    ...base,
+    plantKey: normalizeCareGuideKey(commonName, scientificName),
+    commonName,
+    localizedCommonName: commonName,
+    scientificName,
+    family: sanitizeText(row.family || '', 100),
+    careSummary,
+    indoorOutdoor,
+    lightNeeds,
+    watering: {
+      ...base.watering,
+      frequencyDays: waterDays,
+      summary: sanitizeText(row.watering_guidance || '', 320) || base.watering.summary,
+    },
+    sunlight: {
+      ...base.sunlight,
+      summary: sunlightSummary,
+    },
+    soilMix: sanitizeText(row.soil_type || '', 280) || base.soilMix,
+    fertilization: {
+      ...base.fertilization,
+      frequencyDays: fertDays,
+      fertilizerType: sanitizeText(row.fertilizer_type || '', 180) || base.fertilization.fertilizerType,
+    },
+    pruning: {
+      intervalDays: pruneDays,
+      guidance: sanitizeText(row.pruning_guidance || '', 320) || base.pruning.guidance,
+    },
+    humidity,
+    temperatureRange: sanitizeText(row.temperature_range || '', 80) || base.temperatureRange,
+    petSafe,
+    petSafety: buildPetSafety(petSafe, toxicityWarnings, params.language),
+    toxicityWarnings,
+    estimated: false,
+    dataSourceTier: 'plant_catalog',
+    sourceBadge: isHi ? 'पौधा कैटलॉग से' : 'Plant Catalog',
+    cached: false,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
 export function buildSafeFallbackCareGuide(params: {
   commonName: string;
   scientificName?: string;
@@ -186,6 +354,25 @@ export function buildSafeFallbackCareGuide(params: {
 
   const p = presets[cat];
 
+  const sunlightSummary =
+    p.lightNeeds === 'bright_direct'
+      ? isHi
+        ? 'रोज़ 4–6 घंटे तेज़ उजली धूप'
+        : '4–6 hours of bright direct sun'
+      : isHi
+      ? 'उजली छनी हुई रोशनी (सीधी दोपहर की धूप से बचाएँ)'
+      : 'Bright indirect light away from harsh noon sun';
+  const humidity = cat === 'succulents_cacti' ? '30%-50%' : '45%-65%';
+  const petSafe = cat === 'herbs';
+  const toxicityWarnings =
+    cat === 'herbs'
+      ? []
+      : [
+          isHi
+            ? 'पूरी प्रजाति की पुष्टि होने तक छोटे बच्चों और पालतू जानवरों की पहुँच से दूर रखें।'
+            : 'Keep out of reach of curious pets until the exact cultivar toxicity is confirmed.',
+        ];
+
   return {
     plantKey,
     commonName: cleanCommon,
@@ -193,6 +380,13 @@ export function buildSafeFallbackCareGuide(params: {
     scientificName: cleanSci,
     family: '',
     origin: '',
+    careSummary: buildCareSummary({
+      commonName: cleanCommon,
+      wateringDays: p.freq,
+      sunlightSummary,
+      humidity,
+      language: params.language,
+    }),
     botanicalTheoryNote: isHi
       ? `${cleanCommon} के लिए सरल वनस्पति नोट: इसकी देखभाल उसकी पत्तियों और जड़ों की पानी रखने की क्षमता के अनुसार तय होती है—हमेशा पानी देने से पहले मिट्टी की नमी देखें।`
       : `Simple botanical note for ${cleanCommon}: its scientific name groups it with plants that balance root airflow and gentle moisture—always feel the top soil before watering.`,
@@ -212,14 +406,7 @@ export function buildSafeFallbackCareGuide(params: {
         : 'Delay or skip watering on rainy or very humid days; check soil a day earlier during heatwaves.',
     },
     sunlight: {
-      summary:
-        p.lightNeeds === 'bright_direct'
-          ? isHi
-            ? 'रोज़ 4–6 घंटे तेज़ उजली धूप'
-            : '4–6 hours of bright direct sun'
-          : isHi
-          ? 'उजली छनी हुई रोशनी (सीधी दोपहर की धूप से बचाएँ)'
-          : 'Bright indirect light away from harsh noon sun',
+      summary: sunlightSummary,
       placementAdvice:
         p.lightNeeds === 'bright_direct'
           ? isHi
@@ -260,18 +447,12 @@ export function buildSafeFallbackCareGuide(params: {
         ? 'पीली या सूखी पत्तियाँ साफ कैंची से जड़ के पास से काटें; घने आकार के लिए लंबी टहनियों के सिरे हल्के ट्रिम करें।'
         : 'Snip yellow or dry leaves cleanly near the base and pinch overly long tips to keep the plant bushy.',
     },
-    humidity: cat === 'succulents_cacti' ? '30%-50%' : '45%-65%',
+    humidity,
     temperatureRange: '18°C-32°C',
     pestInspectionDays: 14,
-    petSafe: cat === 'herbs',
-    toxicityWarnings:
-      cat === 'herbs'
-        ? []
-        : [
-            isHi
-              ? 'पूरी प्रजाति की पुष्टि होने तक छोटे बच्चों और पालतू जानवरों की पहुँच से दूर रखें।'
-              : 'Keep out of reach of curious pets until the exact cultivar toxicity is confirmed.',
-          ],
+    petSafe,
+    petSafety: buildPetSafety(petSafe, toxicityWarnings, params.language),
+    toxicityWarnings,
     beginnerTips: isHi
       ? [
           'हमेशा कैलेंडर के बजाय उंगली से मिट्टी की ऊपरी 2–3 सेमी नमी जांचकर पानी दें।',
@@ -283,6 +464,7 @@ export function buildSafeFallbackCareGuide(params: {
           'Wipe dust off broad leaves gently once a month so the plant absorbs sunlight smoothly.',
           'Make sure your pot has clear drainage holes so roots never sit in standing water.',
         ],
+    estimated: true,
     dataSourceTier: 'estimated_defaults',
     sourceBadge: isHi ? 'अनुमानित देखभाल, कृपया जांचें' : 'Estimated, please review',
     sources: [],
@@ -301,6 +483,7 @@ function extractHostname(rawUrl: string): string {
 }
 
 export async function generatePlantCareGuideWithGemini(params: {
+  plantId?: string;
   commonName: string;
   scientificName?: string;
   category?: string;
@@ -311,7 +494,8 @@ export async function generatePlantCareGuideWithGemini(params: {
   userId?: string;
 }): Promise<CachedCareGuideRecord> {
   const langKey: 'en' | 'hi' = params.language === 'hi' ? 'hi' : 'en';
-  const cleanCommon = sanitizeText(params.commonName, 140).trim();
+  const cleanPlantId = sanitizeText(params.plantId || '', 140).trim();
+  const cleanCommon = sanitizeText(params.commonName || cleanPlantId, 140).trim();
   const cleanSci = sanitizeText(params.scientificName || '', 140).trim();
   const plantKey = normalizeCareGuideKey(cleanCommon, cleanSci);
 
@@ -324,7 +508,7 @@ export async function generatePlantCareGuideWithGemini(params: {
       userId: params.userId,
     });
     if (cachedHit) {
-      return cachedHit;
+      return normalizeCareGuideFixedFields(cachedHit);
     }
   }
 
@@ -498,6 +682,14 @@ export async function generatePlantCareGuideWithGemini(params: {
       language: langKey,
     });
 
+    const resolvedSunlightSummary =
+      sanitizeText(parsed.sunlightSummary, 160) || safeFallback.sunlight.summary;
+    const resolvedHumidity = sanitizeText(parsed.humidity, 80) || '45%-60%';
+    const resolvedWarnings = parsed.toxicityWarnings
+      .map((w) => sanitizeText(w, 220))
+      .filter(Boolean)
+      .slice(0, 4);
+
     const guide: CachedCareGuideRecord = {
       plantKey,
       commonName: resolvedCommon,
@@ -505,6 +697,13 @@ export async function generatePlantCareGuideWithGemini(params: {
       scientificName: resolvedSci,
       family: sanitizeText(parsed.family, 100),
       origin: sanitizeText(parsed.origin, 140),
+      careSummary: buildCareSummary({
+        commonName: resolvedLocalized || resolvedCommon,
+        wateringDays: parsed.wateringFrequencyDays,
+        sunlightSummary: resolvedSunlightSummary,
+        humidity: resolvedHumidity,
+        language: langKey,
+      }),
       botanicalTheoryNote:
         sanitizeText(parsed.botanicalTheoryNote, 420) || safeFallback.botanicalTheoryNote,
       plantCategory: parsed.plantCategory,
@@ -519,7 +718,7 @@ export async function generatePlantCareGuideWithGemini(params: {
           safeFallback.watering.weatherAdjustmentHints,
       },
       sunlight: {
-        summary: sanitizeText(parsed.sunlightSummary, 160) || safeFallback.sunlight.summary,
+        summary: resolvedSunlightSummary,
         placementAdvice:
           sanitizeText(parsed.sunlightPlacementAdvice, 300) || safeFallback.sunlight.placementAdvice,
       },
@@ -538,15 +737,14 @@ export async function generatePlantCareGuideWithGemini(params: {
         intervalDays: parsed.pruningIntervalDays,
         guidance: sanitizeText(parsed.pruningGuidance, 320) || safeFallback.pruning.guidance,
       },
-      humidity: sanitizeText(parsed.humidity, 80) || '45%-60%',
+      humidity: resolvedHumidity,
       temperatureRange: sanitizeText(parsed.temperatureRange, 80) || '18°C-30°C',
       pestInspectionDays: parsed.pestInspectionDays,
       petSafe: parsed.petSafe,
-      toxicityWarnings: parsed.toxicityWarnings
-        .map((w) => sanitizeText(w, 220))
-        .filter(Boolean)
-        .slice(0, 4),
+      petSafety: buildPetSafety(parsed.petSafe, resolvedWarnings, langKey),
+      toxicityWarnings: resolvedWarnings,
       beginnerTips: beginnerTips.length > 0 ? beginnerTips : safeFallback.beginnerTips,
+      estimated: false,
       dataSourceTier: tier,
       sourceBadge,
       sources,
@@ -564,15 +762,29 @@ export async function generatePlantCareGuideWithGemini(params: {
     return guide;
   } catch (err) {
     if (err instanceof GeminiServiceError && err.code === 'MODEL_OR_REQUEST_INVALID') {
-      console.info('[Gemini] care_guide_structure invalid request, returning safe defaults');
+      console.info('[Gemini] care_guide_structure invalid request, checking plant_catalog fallback');
     } else {
       console.info(
-        '[Gemini] care_guide_structure unavailable, returning safe care defaults:',
+        '[Gemini] care_guide_structure unavailable, checking plant_catalog fallback:',
         err instanceof Error ? err.message : err,
       );
     }
+
+    const catalogRow = await lookupPlantCatalogRow({
+      plantId: cleanPlantId || undefined,
+      commonName: cleanCommon || undefined,
+      scientificName: cleanSci || undefined,
+      authHeader: params.authHeader,
+    });
+    if (catalogRow) {
+      return buildCatalogFallbackCareGuide(catalogRow, {
+        fallbackName: cleanCommon || cleanSci || cleanPlantId || 'Plant',
+        language: langKey,
+      });
+    }
+
     return buildSafeFallbackCareGuide({
-      commonName: cleanCommon,
+      commonName: cleanCommon || cleanSci || cleanPlantId || 'Plant',
       scientificName: cleanSci,
       category: params.category,
       language: langKey,

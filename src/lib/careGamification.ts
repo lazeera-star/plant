@@ -105,6 +105,52 @@ export function matchesRoomFilter(confirmedLocation: string | undefined, roomId:
   }
 }
 
+export function toggleRoomFilterSelection(
+  selectedRooms: RoomFilterId[],
+  roomId: RoomFilterId,
+): RoomFilterId[] {
+  if (roomId === 'all') return [];
+  const normalized = selectedRooms.filter((id) => id !== 'all');
+  if (normalized.includes(roomId)) {
+    return normalized.filter((id) => id !== roomId);
+  }
+  return [...normalized, roomId];
+}
+
+export function matchesRoomFilters(
+  confirmedLocation: string | undefined,
+  selectedRooms: RoomFilterId[],
+): boolean {
+  const specificRooms = selectedRooms.filter((id) => id !== 'all');
+  if (specificRooms.length === 0) return true;
+  return specificRooms.some((roomId) => matchesRoomFilter(confirmedLocation, roomId));
+}
+
+export function getRoomFilterCounts(
+  plants: Array<{ confirmedLocation?: string }>,
+): Record<RoomFilterId, number> {
+  const counts: Record<RoomFilterId, number> = {
+    all: plants.length,
+    balcony: 0,
+    bathroom: 0,
+    bedroom: 0,
+    hallway: 0,
+    kitchen: 0,
+    living_room: 0,
+  };
+
+  for (const plant of plants) {
+    for (const option of ROOM_FILTER_OPTIONS) {
+      if (option.id === 'all') continue;
+      if (matchesRoomFilter(plant.confirmedLocation, option.id)) {
+        counts[option.id] += 1;
+      }
+    }
+  }
+
+  return counts;
+}
+
 export function roomFilterToDefaultLocation(roomId: RoomFilterId): string {
   const match = ROOM_FILTER_OPTIONS.find((r) => r.id === roomId);
   return match?.defaultLocation || 'Living Room Window';

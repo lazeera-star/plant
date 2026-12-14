@@ -7,6 +7,8 @@ export type DataSourceTier =
   | 'general_knowledge'
   | 'estimated_defaults';
 
+export type CareGuideDataSourceTier = DataSourceTier | 'plant_catalog';
+
 export interface StructuredPlantCareData {
   id: string;
   commonName: string;
@@ -264,6 +266,7 @@ export interface CachedCareGuideRecord {
   scientificName: string;
   family?: string;
   origin?: string;
+  careSummary: string;
   botanicalTheoryNote: string;
   plantCategory: 'fruits' | 'vegetables' | 'flowers' | 'indoor_foliage' | 'herbs' | 'succulents_cacti';
   indoorOutdoor: 'indoor' | 'outdoor' | 'both';
@@ -293,14 +296,105 @@ export interface CachedCareGuideRecord {
   temperatureRange: string;
   pestInspectionDays: number;
   petSafe: boolean;
+  petSafety: {
+    safe: boolean;
+    summary: string;
+    warnings: string[];
+  };
   toxicityWarnings: string[];
   beginnerTips: string[];
-  dataSourceTier: DataSourceTier;
+  estimated: boolean;
+  dataSourceTier: CareGuideDataSourceTier;
   sourceBadge: string;
   sources: Array<{ title: string; url: string; publisher: string }>;
   language: 'en' | 'hi';
   cached: boolean;
   generatedAt: string;
+}
+
+export interface PlantCatalogRow {
+  id?: string;
+  common_name?: string;
+  scientific_name?: string;
+  family?: string;
+  category?: string;
+  care_summary?: string;
+  light_needs?: string;
+  light_description?: string;
+  water_frequency_days?: number;
+  watering_guidance?: string;
+  fertilizing_interval_days?: number;
+  fertilizer_type?: string;
+  pruning_interval_days?: number;
+  pruning_guidance?: string;
+  humidity?: string;
+  temperature_range?: string;
+  soil_type?: string;
+  pet_safe?: boolean;
+  toxicity_to_pets?: string;
+  indoor_outdoor?: string;
+}
+
+/**
+ * Looks up a matching row in Supabase `public.plant_catalog` (if that table exists)
+ * using the caller's Bearer token + anon key (strictly RLS-scoped, no service role key).
+ */
+export async function lookupPlantCatalogRow(params: {
+  plantId?: string;
+  commonName?: string;
+  scientificName?: string;
+  authHeader?: string;
+}): Promise<PlantCatalogRow | null> {
+  const creds = getSupabaseServerCreds();
+  if (!creds || !params.authHeader) {
+    return null;
+  }
+
+  const cleanId = sanitizeText(params.plantId || '', 120).trim();
+  const cleanName = sanitizeText(params.commonName || '', 120).trim();
+  const cleanSci = sanitizeText(params.scientificName || '', 140).trim();
+
+  const filters: string[] = [];
+  if (cleanId) {
+    filters.push(`id=eq.${encodeURIComponent(cleanId)}&limit=1`);
+  }
+  if (cleanSci && cleanSci !== 'Species to confirm' && cleanSci !== 'Species undetermined') {
+    filters.push(`scientific_name=ilike.*${encodeURIComponent(cleanSci)}*&limit=1`);
+  }
+  if (cleanName) {
+    filters.push(`common_name=ilike.*${encodeURIComponent(cleanName)}*&limit=1`);
+  }
+
+  for (const filter of filters) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const resp = await fetch(`${creds.url}/rest/v1/plant_catalog?select=*&${filter}`, {
+        method: 'GET',
+        headers: {
+          apikey: creds.anonKey,
+          Authorization: params.authHeader,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) {
+        // Table may not exist (404) or columns may differ (400); bail cleanly.
+        if (resp.status === 404) return null;
+        continue;
+      }
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) continue;
+      const rows = (await resp.json()) as PlantCatalogRow[];
+      if (Array.isArray(rows) && rows.length > 0 && rows[0]) {
+        return rows[0];
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 const CARE_GUIDE_MEMORY_TTL_MS = 6 * 60 * 60 * 1000;

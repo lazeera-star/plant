@@ -13,6 +13,7 @@ import {
   PLANT_PHOTOS_BUCKET,
   SIGNED_URL_TTL_SECONDS,
 } from './privatePhotoPath';
+import { GENERIC_RETRY_ERROR_TEXT, isJsonResponse } from './apiClient';
 import type { PlantHealthEntry } from '../types';
 
 export {
@@ -291,6 +292,9 @@ export async function getSignedPlantPhotoUrl(
         },
       },
     );
+    if (!isJsonResponse(resp)) {
+      throw new Error(GENERIC_RETRY_ERROR_TEXT);
+    }
     const body = (await resp.json().catch(() => null)) as
       | { ok?: boolean; data?: { signedUrl?: string }; error?: { message?: string } }
       | null;
@@ -298,7 +302,7 @@ export async function getSignedPlantPhotoUrl(
       if (resp.status === 403) {
         throw new StorageAccessDeniedError(body?.error?.message);
       }
-      throw new Error(body?.error?.message || 'Unable to sign private plant photo URL.');
+      throw new Error(body?.error?.message || GENERIC_RETRY_ERROR_TEXT);
     }
 
     signedUrlMemoryCache.set(cacheKey, {

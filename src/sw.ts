@@ -16,6 +16,7 @@ interface SWNotificationData {
   taskId?: string;
   plantId?: string;
   notificationType?: string;
+  timezone?: string;
   url?: string;
 }
 
@@ -114,7 +115,7 @@ sw.addEventListener(
   'notificationclick',
   (event: { action: string; notification: SWNotification; waitUntil: (p: Promise<unknown>) => void }) => {
     event.notification.close();
-    const { ownerId, taskId } = event.notification.data || {};
+    const { ownerId, taskId, timezone } = event.notification.data || {};
     const action = event.action;
 
     if ((action === 'done' || action === 'snooze_1h') && ownerId && taskId) {
@@ -124,6 +125,7 @@ sw.addEventListener(
             ownerId,
             taskId,
             action,
+            timezone,
             notes: `Actioned directly from local notification (${action}).`,
           });
 
@@ -132,6 +134,7 @@ sw.addEventListener(
             ownerId,
             taskId,
             action,
+            eventId: `${ownerId}:${taskId}:${action}:${Date.now()}`,
           });
 
           if (sw.registration.sync && typeof sw.registration.sync.register === 'function') {
@@ -186,13 +189,16 @@ sw.addEventListener(
       quietHoursStart?: string;
       quietHoursEnd?: string;
       timezone?: string;
+      vacationMode?: boolean;
     };
     waitUntil?: (p: Promise<unknown>) => void;
   }) => {
     const msg = event.data;
     if (!msg || msg.type !== 'SYNC_OFFLINE_REMINDERS' || !msg.ownerId) return;
+    if (msg.vacationMode) return;
 
     const ownerId = msg.ownerId;
+    const tz = msg.timezone || 'UTC';
     const taskPromise = (async () => {
       const db = getOfflineDb();
       const reminders = await db.scheduledReminders.where('ownerId').equals(ownerId).toArray();
@@ -201,7 +207,7 @@ sw.addEventListener(
         reminders,
         {
           ownerId,
-          timezone: msg.timezone || 'UTC',
+          timezone: tz,
           reminderMethod: 'in_app',
           quietHoursEnabled: Boolean(msg.quietHoursEnabled),
           quietHoursStart: msg.quietHoursStart || '22:30',
@@ -233,6 +239,7 @@ sw.addEventListener(
           },
         },
         now,
+        { vacationMode: Boolean(msg.vacationMode) },
       );
 
       for (const item of due.slice(0, 3)) {
@@ -248,6 +255,7 @@ sw.addEventListener(
               taskId: item.taskId,
               plantId: item.plantId,
               notificationType: item.taskType,
+              timezone: tz,
             },
             actions: [
               { action: 'done', title: 'Done' },

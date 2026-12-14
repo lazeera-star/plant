@@ -439,7 +439,7 @@ export async function applyLocalTaskActionToDexie(
     };
   }
 
-  await db.transaction('rw', [db.careTasks, db.taskHistory, db.outbox], async () => {
+  await db.transaction('rw', [db.careTasks, db.taskHistory, db.outbox, db.scheduledReminders], async () => {
     await db.careTasks.put(updatedTask);
     await enqueueOutboxWrite(
       {
@@ -448,6 +448,8 @@ export async function applyLocalTaskActionToDexie(
         operation: 'update',
         docId: existing.id,
         payload: {
+          plantId: existing.plantId,
+          taskType: existing.taskType,
           status,
           scheduledDate,
           recommendedTime,
@@ -457,6 +459,31 @@ export async function applyLocalTaskActionToDexie(
       },
       db,
     );
+
+    // Keep scheduledReminders aligned with local Done/Skip/Snooze/Reschedule actions
+    const matchingReminders = await db.scheduledReminders
+      .where('ownerId')
+      .equals(params.ownerId)
+      .filter((r) => r.taskId === existing.id)
+      .toArray();
+    if (matchingReminders.length > 0) {
+      await db.scheduledReminders.bulkDelete(matchingReminders.map((r) => r.id));
+    }
+    if (params.action === 'snooze_1h' || params.action === 'reschedule') {
+      const nextReminderId = `${params.ownerId}:${existing.id}:${scheduledDate}:${recommendedTime}`;
+      await db.scheduledReminders.put({
+        id: nextReminderId,
+        ownerId: params.ownerId,
+        taskId: existing.id,
+        plantId: existing.plantId,
+        plantName: existing.plantName,
+        taskType: existing.taskType,
+        scheduledDate,
+        recommendedTime,
+        instructions: existing.instructions,
+        firedAtMs: undefined,
+      });
+    }
 
     if (historyEntry) {
       await db.taskHistory.put(historyEntry);

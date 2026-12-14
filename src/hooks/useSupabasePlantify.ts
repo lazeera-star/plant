@@ -1,15 +1,25 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { PLANTS_CATALOG_SEED } from '../data/plantsCatalogSeed';
-import { apiFetchJson } from '../lib/apiClient';
+import {
+  apiFetchJson,
+  GENERIC_RETRY_ERROR_TEXT,
+  isJsonResponse,
+} from '../lib/apiClient';
 import {
   addDaysToYYYYMMDD,
+  authorizeOAuthBetaInvite,
+  cancelPendingBetaOAuth,
+  checkBetaAccessStatus,
+  clearPendingOAuthInviteCode,
   computeNextDueDateOnDone,
   createDefaultSchedule,
   filterDueTodayPlants,
   formatTaskTypeLabel,
   getLocalTodayYYYYMMDD,
+  getPendingOAuthInviteCode,
   getSupabaseAuthHeaders,
+  isOAuthOnlySupabaseUser,
   isSupabaseConfigured,
   requireSupabaseClient,
   signOutSupabase,
@@ -17,6 +27,16 @@ import {
   type SupabasePlantRow,
   type SupabaseProfileRow,
 } from '../lib/supabase';
+import {
+  dispatchDueOfflineReminders,
+  notifyServiceWorkerScheduleRefresh,
+} from '../lib/localReminders';
+import {
+  flushOutboxQueue,
+  mirrorOwnerCollectionsToDexie,
+  prefetchNext7DaysToDexie,
+  readOwnerOfflineSnapshot,
+} from '../lib/offlineDb';
 import { applyCaretakerPatchToProfileRow, resolveOwnerName } from '../lib/profileName';
 import {
   computeNextDueDateForCareTask,
@@ -469,6 +489,8 @@ function mapSupabasePlantToUi(
 export function useSupabasePlantify() {
   const [authReady, setAuthReady] = useState(!isSupabaseConfigured);
   const [user, setUser] = useState<User | null>(null);
+  const [betaInviteRequired, setBetaInviteRequired] = useState(false);
+  const [betaCheckError, setBetaCheckError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -500,6 +522,28 @@ export function useSupabasePlantify() {
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [offlineMeta, setOfflineMeta] = useState<{
+    pendingCount: number;
+    failedCount: number;
+    syncing: boolean;
+    lastPrefetchedAt: string | null;
+    prefetchedTaskCount: number;
+    lastConflictCount: number;
+    backgroundSyncSupported: boolean;
+  }>({
+    pendingCount: 0,
+    failedCount: 0,
+    syncing: false,
+    lastPrefetchedAt: null,
+    prefetchedTaskCount: 0,
+    lastConflictCount: 0,
+    backgroundSyncSupported:
+      typeof window !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      'SyncManager' in window,
+  });
+  const outboxSyncingRef = useRef(false);
+  const handledSwEventsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -524,26 +568,60 @@ export function useSupabasePlantify() {
 
   const [supportsImageUrlColumn, setSupportsImageUrlColumn] = useState(true);
   const [supportsFullNameColumn, setSupportsFullNameColumn] = useState(true);
+  const supportsImageUrlColumnRef = useRef(true);
+  const supportsFullNameColumnRef = useRef(true);
+  const loadedUserIdRef = useRef<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const inviteRedeemedUsersRef = useRef<Set<string>>(new Set());
+
+  const withTimeout = useCallback(
+    <T,>(promise: PromiseLike<T>, ms: number, timeoutMessage: string): Promise<T> => {
+      return new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error(timeoutMessage)), ms);
+        Promise.resolve(promise).then(
+          (value) => {
+            window.clearTimeout(timer);
+            resolve(value);
+          },
+          (err) => {
+            window.clearTimeout(timer);
+            reject(err);
+          },
+        );
+      });
+    },
+    [],
+  );
 
   const fetchRealPlants = useCallback(async (uid: string): Promise<SupabasePlantRow[]> => {
     const client = requireSupabaseClient();
+    const useImageCol = supportsImageUrlColumnRef.current;
 
-    const firstRes = await client
-      .from('plants')
-      .select(supportsImageUrlColumn ? PLANT_COLUMNS_WITH_IMAGE : BASE_PLANT_COLUMNS)
-      .eq('user_id', uid)
-      .order('next_due_date', { ascending: true });
+    const firstRes = await withTimeout(
+      client
+        .from('plants')
+        .select(useImageCol ? PLANT_COLUMNS_WITH_IMAGE : BASE_PLANT_COLUMNS)
+        .eq('user_id', uid)
+        .order('next_due_date', { ascending: true }),
+      8000,
+      'Loading your plants timed out. Please try again.',
+    );
 
     let finalData: unknown = firstRes.data;
     let finalError = firstRes.error;
 
-    if (finalError && supportsImageUrlColumn && isMissingImageUrlColumnError(finalError)) {
+    if (finalError && useImageCol && isMissingImageUrlColumnError(finalError)) {
+      supportsImageUrlColumnRef.current = false;
       setSupportsImageUrlColumn(false);
-      const retryRes = await client
-        .from('plants')
-        .select(BASE_PLANT_COLUMNS)
-        .eq('user_id', uid)
-        .order('next_due_date', { ascending: true });
+      const retryRes = await withTimeout(
+        client
+          .from('plants')
+          .select(BASE_PLANT_COLUMNS)
+          .eq('user_id', uid)
+          .order('next_due_date', { ascending: true }),
+        8000,
+        'Loading your plants timed out. Please try again.',
+      );
       finalData = retryRes.data;
       finalError = retryRes.error;
     }
@@ -556,28 +634,37 @@ export function useSupabasePlantify() {
     setPlantRows(rows);
     setLastSyncedAt(new Date().toISOString());
     return rows;
-  }, [supportsImageUrlColumn]);
+  }, [withTimeout]);
 
   const syncProfileOnLogin = useCallback(async (authUser: User): Promise<SupabaseProfileRow | null> => {
     const client = requireSupabaseClient();
-    const firstSelect = await client
-      .from('profiles')
-      .select(supportsFullNameColumn ? PROFILE_COLUMNS_WITH_FULL_NAME : BASE_PROFILE_COLUMNS)
-      .eq('id', authUser.id)
-      .maybeSingle();
+    let hasFullNameCol = supportsFullNameColumnRef.current;
+    const firstSelect = await withTimeout(
+      client
+        .from('profiles')
+        .select(hasFullNameCol ? PROFILE_COLUMNS_WITH_FULL_NAME : BASE_PROFILE_COLUMNS)
+        .eq('id', authUser.id)
+        .maybeSingle(),
+      8000,
+      'Loading your profile timed out. Please try again.',
+    );
 
     let existing = firstSelect.data as SupabaseProfileRow | null;
     let selectErr = firstSelect.error;
-    let hasFullNameCol = supportsFullNameColumn;
 
     if (selectErr && hasFullNameCol && isMissingFullNameColumnError(selectErr)) {
       hasFullNameCol = false;
+      supportsFullNameColumnRef.current = false;
       setSupportsFullNameColumn(false);
-      const retrySelect = await client
-        .from('profiles')
-        .select(BASE_PROFILE_COLUMNS)
-        .eq('id', authUser.id)
-        .maybeSingle();
+      const retrySelect = await withTimeout(
+        client
+          .from('profiles')
+          .select(BASE_PROFILE_COLUMNS)
+          .eq('id', authUser.id)
+          .maybeSingle(),
+        8000,
+        'Loading your profile timed out. Please try again.',
+      );
       existing = retrySelect.data as SupabaseProfileRow | null;
       selectErr = retrySelect.error;
     }
@@ -599,28 +686,32 @@ export function useSupabasePlantify() {
         ? authMetaFullName
         : '';
 
-    const upsertRes = hasFullNameCol
-      ? await client
-          .from('profiles')
-          .upsert({
-            id: authUser.id,
-            full_name: preservedFullName,
-            caretaker_name: caretakerName,
-            caretaker_phone: caretakerPhone,
-            updated_at: new Date().toISOString(),
-          })
-          .select('id, full_name, caretaker_name, caretaker_phone, updated_at')
-          .single()
-      : await client
-          .from('profiles')
-          .upsert({
-            id: authUser.id,
-            caretaker_name: caretakerName,
-            caretaker_phone: caretakerPhone,
-            updated_at: new Date().toISOString(),
-          })
-          .select('id, caretaker_name, caretaker_phone, updated_at')
-          .single();
+    const upsertRes = await withTimeout(
+      hasFullNameCol
+        ? client
+            .from('profiles')
+            .upsert({
+              id: authUser.id,
+              full_name: preservedFullName,
+              caretaker_name: caretakerName,
+              caretaker_phone: caretakerPhone,
+              updated_at: new Date().toISOString(),
+            })
+            .select('id, full_name, caretaker_name, caretaker_phone, updated_at')
+            .single()
+        : client
+            .from('profiles')
+            .upsert({
+              id: authUser.id,
+              caretaker_name: caretakerName,
+              caretaker_phone: caretakerPhone,
+              updated_at: new Date().toISOString(),
+            })
+            .select('id, caretaker_name, caretaker_phone, updated_at')
+            .single(),
+      8000,
+      'Syncing your profile timed out. Please try again.',
+    );
 
     if (upsertRes.error) {
       throw new Error(upsertRes.error.message);
@@ -629,7 +720,7 @@ export function useSupabasePlantify() {
     const row = upsertRes.data as SupabaseProfileRow;
     setProfileRow(row);
     return row;
-  }, [supportsFullNameColumn]);
+  }, [withTimeout]);
 
   // Load initial authenticated user + real data & listen to Supabase Auth state changes
   useEffect(() => {
@@ -641,12 +732,17 @@ export function useSupabasePlantify() {
 
     const client = requireSupabaseClient();
     let mounted = true;
+    const pendingTimers: number[] = [];
 
-    const loadSessionData = async (nextUser: User | null) => {
+    const loadSessionData = async (nextUser: User | null, opts?: { background?: boolean }) => {
       if (!mounted) return;
+      const seq = ++loadSeqRef.current;
       setUser(nextUser);
       setAuthReady(true);
       if (!nextUser) {
+        loadedUserIdRef.current = null;
+        setBetaInviteRequired(false);
+        setBetaCheckError(null);
         setProfileRow(null);
         setPlantRows([]);
         setPlantExtrasMap({});
@@ -661,9 +757,61 @@ export function useSupabasePlantify() {
         return;
       }
 
-      setLoading(true);
+      const alreadyLoadedSameUser = loadedUserIdRef.current === nextUser.id;
+      const isBackgroundRefresh = Boolean(opts?.background && alreadyLoadedSameUser);
+      if (!isBackgroundRefresh) {
+        setLoading(true);
+      }
       setError(null);
       try {
+        // Closed-beta gate for OAuth sign-ins BEFORE auto-creating a profile row:
+        // Existing users (profile or plants already exist) pass straight through;
+        // brand-new unauthorized Google accounts are held on the invite verification screen.
+        if (isOAuthOnlySupabaseUser(nextUser) && !alreadyLoadedSameUser) {
+          try {
+            const betaStatus = await withTimeout(
+              checkBetaAccessStatus(),
+              8000,
+              'Verifying closed-beta access timed out. Please try again.',
+            );
+            if (!mounted || loadSeqRef.current !== seq) return;
+            if (!betaStatus.authorized) {
+              const pendingCode = getPendingOAuthInviteCode();
+              let activated = false;
+              if (pendingCode) {
+                try {
+                  const res = await authorizeOAuthBetaInvite(pendingCode);
+                  activated = Boolean(res.authorized);
+                  clearPendingOAuthInviteCode();
+                } catch {
+                  clearPendingOAuthInviteCode();
+                }
+              }
+              if (!activated) {
+                setBetaInviteRequired(true);
+                setBetaCheckError(null);
+                setLoading(false);
+                return;
+              }
+            }
+            setBetaInviteRequired(false);
+            setBetaCheckError(null);
+          } catch (betaErr) {
+            if (!mounted || loadSeqRef.current !== seq) return;
+            setBetaInviteRequired(true);
+            setBetaCheckError(
+              betaErr instanceof Error
+                ? betaErr.message
+                : 'Unable to verify closed-beta access right now. Please try again.',
+            );
+            setLoading(false);
+            return;
+          }
+        } else {
+          setBetaInviteRequired(false);
+          setBetaCheckError(null);
+        }
+
         const storedExtras = readJsonStorage<Record<string, LocalPlantExtras>>(
           `${EXTRAS_KEY_PREFIX}${nextUser.id}`,
           {},
@@ -712,10 +860,41 @@ export function useSupabasePlantify() {
         setHealthHistory(storedHealth);
         setPlantScans(storedScans);
 
-        const [, loadedPlantRows] = await Promise.all([
-          syncProfileOnLogin(nextUser),
-          fetchRealPlants(nextUser.id),
-        ]);
+        const [, loadedPlantRows] = await withTimeout(
+          Promise.all([
+            syncProfileOnLogin(nextUser),
+            fetchRealPlants(nextUser.id),
+          ]),
+          8000,
+          'Loading your plants timed out. Tap Retry to try again.',
+        );
+
+        if (!mounted || loadSeqRef.current !== seq) return;
+        loadedUserIdRef.current = nextUser.id;
+
+        // If the user signed up with a beta invite code and confirmed via email, mark it redeemed once.
+        const pendingInviteCode =
+          typeof nextUser.user_metadata?.invite_code === 'string'
+            ? nextUser.user_metadata.invite_code.trim()
+            : '';
+        if (pendingInviteCode && !inviteRedeemedUsersRef.current.has(nextUser.id)) {
+          inviteRedeemedUsersRef.current.add(nextUser.id);
+          void getSupabaseAuthHeaders()
+            .then((headers) =>
+              apiFetchJson('/api/invites/redeem', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                  ...headers,
+                },
+                body: JSON.stringify({ inviteCode: pendingInviteCode }),
+              }),
+            )
+            .catch(() => {
+              // Non-blocking: invite may already be redeemed at sign-up time
+            });
+        }
 
         // One-time migration moving any legacy base64 photos from plants.image_url & localStorage into private storage
         void migrateLegacyBase64PhotosOnce({
@@ -723,7 +902,7 @@ export function useSupabasePlantify() {
           plantRows: loadedPlantRows,
           extrasMap: storedExtras,
           healthHistory: storedHealth,
-          supportsImageUrlColumn,
+          supportsImageUrlColumn: supportsImageUrlColumnRef.current,
           onUpdatePlantImageUrl: async (plantId, storagePath) => {
             const { error: migErr } = await client
               .from('plants')
@@ -757,36 +936,55 @@ export function useSupabasePlantify() {
           // Non-blocking background migration; will retry on next launch if offline
         });
       } catch (err) {
-        if (mounted) {
+        if (mounted && loadSeqRef.current === seq) {
           setError(err instanceof Error ? err.message : 'Unable to load Supabase user data.');
         }
       } finally {
-        if (mounted) setLoading(false);
+        if (mounted && loadSeqRef.current === seq) {
+          setLoading(false);
+        }
       }
     };
 
     void (async () => {
       try {
-        const { data } = await client.auth.getUser();
+        const { data } = await withTimeout(
+          client.auth.getUser(),
+          8000,
+          'Checking your session timed out. Please try again.',
+        );
         await loadSessionData(data.user ?? null);
-      } catch {
+      } catch (err) {
         if (mounted) {
           setAuthReady(true);
-          setUser(null);
+          setLoading(false);
+          setError(err instanceof Error ? err.message : 'Unable to verify your session right now.');
         }
       }
     })();
 
-    const { data: subscriptionData } = client.auth.onAuthStateChange((_event, session) => {
+    const { data: subscriptionData } = client.auth.onAuthStateChange((event, session) => {
       const nextUser = session?.user ?? null;
-      void loadSessionData(nextUser);
+      // Defer Supabase queries off the auth lock callback to prevent JS v2 auth deadlocks
+      const timerId = window.setTimeout(() => {
+        if (!mounted) return;
+        if (event === 'INITIAL_SESSION' && loadedUserIdRef.current && nextUser?.id === loadedUserIdRef.current) {
+          return;
+        }
+        const isBackground = event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED';
+        void loadSessionData(nextUser, { background: isBackground });
+      }, 0);
+      pendingTimers.push(timerId);
     });
 
     return () => {
       mounted = false;
+      for (const timerId of pendingTimers) {
+        window.clearTimeout(timerId);
+      }
       subscriptionData.subscription.unsubscribe();
     };
-  }, [fetchRealPlants, syncProfileOnLogin]);
+  }, [fetchRealPlants, syncProfileOnLogin, withTimeout]);
 
   const saveCaretakerDetails = useCallback(
     async (caretakerName: string, caretakerPhone: string): Promise<SupabaseProfileRow> => {
@@ -1293,8 +1491,11 @@ export function useSupabasePlantify() {
       const row = plantRows.find((p) => p.id === plantOrTaskId);
       if (!row) return null;
 
+      const prevPlantRows = plantRows;
       const prevExtras = plantExtrasMap[row.id];
       const prevOverride = taskOverridesMap[row.id] ?? null;
+      const prevCareLogs = careLogs;
+
       const snapshot: WaterUndoSnapshot = {
         plantId: row.id,
         plantName: row.name,
@@ -1309,19 +1510,14 @@ export function useSupabasePlantify() {
       const today = getLocalTodayYYYYMMDD(new Date(), schedule?.timezone);
       const nextDueDate = computeNextDueDateOnDone(row.frequency_days, today);
 
-      const { error: updateErr } = await client
-        .from('plants')
-        .update({
-          next_due_date: nextDueDate,
-          completed_today: false,
-        })
-        .eq('id', row.id)
-        .eq('user_id', activeUser.id);
-
-      if (updateErr) {
-        throw new Error(updateErr.message);
-      }
-
+      // Optimistic update: reflect watered state immediately
+      setPlantRows((prev) =>
+        prev.map((item) =>
+          item.id === row.id
+            ? { ...item, next_due_date: nextDueDate, completed_today: false }
+            : item,
+        ),
+      );
       persistExtraForPlant(activeUser.id, row.id, {
         lastWateredDate: today,
         lastWateredAt: nowIso,
@@ -1335,11 +1531,38 @@ export function useSupabasePlantify() {
         notes: `Watered on ${today} at ${formatTime12h(nowIso.slice(11, 16))}`,
       });
 
-      await fetchRealPlants(activeUser.id);
-      return snapshot;
+      try {
+        const { error: updateErr } = await client
+          .from('plants')
+          .update({
+            next_due_date: nextDueDate,
+            completed_today: false,
+          })
+          .eq('id', row.id)
+          .eq('user_id', activeUser.id);
+
+        if (updateErr) {
+          throw new Error(updateErr.message);
+        }
+
+        await fetchRealPlants(activeUser.id);
+        return snapshot;
+      } catch (err) {
+        // Roll back optimistic changes on failure
+        setPlantRows(prevPlantRows);
+        persistExtraForPlant(activeUser.id, row.id, {
+          lastWateredDate: snapshot.prevLastWateredDate,
+          lastWateredAt: snapshot.prevLastWateredAt,
+        });
+        persistTaskOverride(activeUser.id, row.id, snapshot.prevOverride ?? null);
+        setCareLogs(prevCareLogs);
+        writeJsonStorage(`${CARE_LOGS_KEY_PREFIX}${activeUser.id}`, prevCareLogs);
+        throw err;
+      }
     },
     [
       appendCareLogEntry,
+      careLogs,
       ensureAuthenticatedUser,
       fetchRealPlants,
       persistExtraForPlant,
@@ -1355,28 +1578,63 @@ export function useSupabasePlantify() {
     async (snapshot: WaterUndoSnapshot): Promise<void> => {
       const activeUser = await ensureAuthenticatedUser();
       const client = requireSupabaseClient();
-      const { error: updateErr } = await client
-        .from('plants')
-        .update({
-          next_due_date: snapshot.prevNextDueDate,
-          completed_today: snapshot.prevCompletedToday,
-        })
-        .eq('id', snapshot.plantId)
-        .eq('user_id', activeUser.id);
+      const prevPlantRows = plantRows;
+      const currentExtras = plantExtrasMap[snapshot.plantId];
+      const currentOverride = taskOverridesMap[snapshot.plantId] ?? null;
 
-      if (updateErr) {
-        throw new Error(updateErr.message);
-      }
-
+      // Optimistically restore pre-water state
+      setPlantRows((prev) =>
+        prev.map((item) =>
+          item.id === snapshot.plantId
+            ? {
+                ...item,
+                next_due_date: snapshot.prevNextDueDate,
+                completed_today: snapshot.prevCompletedToday,
+              }
+            : item,
+        ),
+      );
       persistExtraForPlant(activeUser.id, snapshot.plantId, {
         lastWateredDate: snapshot.prevLastWateredDate,
         lastWateredAt: snapshot.prevLastWateredAt,
       });
       persistTaskOverride(activeUser.id, snapshot.plantId, snapshot.prevOverride ?? null);
 
-      await fetchRealPlants(activeUser.id);
+      try {
+        const { error: updateErr } = await client
+          .from('plants')
+          .update({
+            next_due_date: snapshot.prevNextDueDate,
+            completed_today: snapshot.prevCompletedToday,
+          })
+          .eq('id', snapshot.plantId)
+          .eq('user_id', activeUser.id);
+
+        if (updateErr) {
+          throw new Error(updateErr.message);
+        }
+
+        await fetchRealPlants(activeUser.id);
+      } catch (err) {
+        // Roll back if undo persistence failed
+        setPlantRows(prevPlantRows);
+        persistExtraForPlant(activeUser.id, snapshot.plantId, {
+          lastWateredDate: currentExtras?.lastWateredDate,
+          lastWateredAt: currentExtras?.lastWateredAt,
+        });
+        persistTaskOverride(activeUser.id, snapshot.plantId, currentOverride);
+        throw err;
+      }
     },
-    [ensureAuthenticatedUser, fetchRealPlants, persistExtraForPlant, persistTaskOverride],
+    [
+      ensureAuthenticatedUser,
+      fetchRealPlants,
+      persistExtraForPlant,
+      persistTaskOverride,
+      plantExtrasMap,
+      plantRows,
+      taskOverridesMap,
+    ],
   );
 
   const markPlantTaskDone = useCallback(
@@ -2109,7 +2367,11 @@ export function useSupabasePlantify() {
       setLiveSearchBusy(true);
       setLiveSearchError(null);
       try {
-        const headers = await getSupabaseAuthHeaders();
+        const headers = await withTimeout(
+          getSupabaseAuthHeaders(),
+          8000,
+          'Session check timed out. Please try again.',
+        );
         const data = await apiFetchJson<{
           item?: PlantCatalogItem;
           provider?: string;
@@ -2120,7 +2382,7 @@ export function useSupabasePlantify() {
         }>('/api/catalog/search', {
           method: 'POST',
           headers,
-          timeoutMs: 25_000,
+          timeoutMs: 8000,
           body: JSON.stringify({ query: trimmed, language: activeLang }),
         });
 
@@ -2666,11 +2928,14 @@ export function useSupabasePlantify() {
         Authorization: authHeaders.Authorization,
       },
     });
+    if (!isJsonResponse(resp)) {
+      throw new Error(GENERIC_RETRY_ERROR_TEXT);
+    }
     if (!resp.ok) {
       const errBody = (await resp.json().catch(() => null)) as
         | { error?: { message?: string } }
         | null;
-      throw new Error(errBody?.error?.message || 'Unable to export your personal data.');
+      throw new Error(errBody?.error?.message || GENERIC_RETRY_ERROR_TEXT);
     }
     const jsonText = await resp.text();
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
@@ -2731,20 +2996,350 @@ export function useSupabasePlantify() {
     [ensureAuthenticatedUser],
   );
 
+  const refreshOfflineMetaFromDexie = useCallback(async (ownerId: string) => {
+    try {
+      const snap = await readOwnerOfflineSnapshot(ownerId);
+      const pendingCount = snap.outbox.filter((o) => o.status === 'pending' || o.status === 'syncing').length;
+      const failedCount = snap.outbox.filter((o) => o.status === 'failed').length;
+      setOfflineMeta((prev) => ({
+        ...prev,
+        pendingCount,
+        failedCount,
+        lastPrefetchedAt: snap.syncMeta.lastPrefetchedAt,
+        prefetchedTaskCount: snap.syncMeta.prefetchedTaskCount,
+        lastConflictCount: snap.syncMeta.lastConflictCount,
+      }));
+    } catch {
+      // IndexedDB unavailable in private mode; keep in-memory defaults
+    }
+  }, []);
+
+  const flushOfflineOutbox = useCallback(async (): Promise<{
+    syncedCount: number;
+    failedCount: number;
+    remainingCount: number;
+  }> => {
+    if (!user || betaInviteRequired) {
+      return { syncedCount: 0, failedCount: 0, remainingCount: 0 };
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      await refreshOfflineMetaFromDexie(user.id);
+      return { syncedCount: 0, failedCount: 0, remainingCount: offlineMeta.pendingCount };
+    }
+    if (outboxSyncingRef.current) {
+      return { syncedCount: 0, failedCount: 0, remainingCount: offlineMeta.pendingCount };
+    }
+
+    outboxSyncingRef.current = true;
+    setOfflineMeta((prev) => ({ ...prev, syncing: true }));
+    try {
+      const result = await flushOutboxQueue(user.id, async (item) => {
+        if (item.entityType === 'careTask' && item.operation === 'update') {
+          const payload = item.payload as {
+            plantId?: string;
+            taskType?: TaskType;
+            status?: CareTask['status'];
+            scheduledDate?: string;
+            recommendedTime?: string;
+          };
+          const matchedTask =
+            mappedCollection.tasks.find((t) => t.id === item.docId) ||
+            (payload.plantId && payload.taskType
+              ? mappedCollection.tasks.find(
+                  (t) => t.plantId === payload.plantId && t.taskType === payload.taskType,
+                )
+              : undefined);
+          const resolvedPlantId = payload.plantId || matchedTask?.plantId || item.docId;
+          const resolvedTaskType = payload.taskType || matchedTask?.taskType || 'watering';
+
+          if (payload.status === 'completed') {
+            if (resolvedTaskType === 'watering') {
+              await waterPlantWithUndo(resolvedPlantId);
+            } else if (matchedTask) {
+              await completeCareTask(matchedTask);
+            }
+          } else if (payload.status === 'snoozed') {
+            const targetDate = payload.scheduledDate || todayYYYYMMDD;
+            const targetTime = payload.recommendedTime || '09:00';
+            if (resolvedTaskType === 'watering') {
+              await reschedulePlantTask(resolvedPlantId, targetDate, targetTime, true);
+            } else if (matchedTask) {
+              await snoozeCareTask(matchedTask, targetDate, targetTime, true);
+            }
+          } else if (payload.status === 'skipped') {
+            if (resolvedTaskType === 'watering') {
+              await skipPlantTask(resolvedPlantId);
+            }
+          } else if (payload.status === 'pending' && payload.scheduledDate) {
+            if (resolvedTaskType === 'watering') {
+              await reschedulePlantTask(resolvedPlantId, payload.scheduledDate, payload.recommendedTime, false);
+            } else if (matchedTask) {
+              await snoozeCareTask(matchedTask, payload.scheduledDate, payload.recommendedTime, false);
+            }
+          }
+        } else if (item.entityType === 'taskHistory' && item.operation === 'create') {
+          const payload = item.payload as {
+            plantId?: string;
+            taskId?: string;
+            taskType?: TaskType;
+            outcome?: TaskHistoryEntry['outcome'];
+            notes?: string;
+          };
+          if (payload.plantId && payload.outcome) {
+            setCareLogs((prev) => {
+              if (prev.some((entry) => entry.id === item.docId)) return prev;
+              const next: TaskHistoryEntry[] = [
+                {
+                  id: item.docId,
+                  ownerId: user.id,
+                  plantId: payload.plantId!,
+                  taskId: payload.taskId || item.docId,
+                  taskType: payload.taskType || 'watering',
+                  outcome: payload.outcome!,
+                  notes: payload.notes,
+                  completedAt: new Date(item.clientTimestampMs).toISOString(),
+                },
+                ...prev,
+              ].slice(0, 300);
+              writeJsonStorage(`${CARE_LOGS_KEY_PREFIX}${user.id}`, next);
+              return next;
+            });
+          }
+        }
+      });
+
+      if (result.syncedCount > 0) {
+        setLastSyncedAt(new Date().toISOString());
+      }
+      await refreshOfflineMetaFromDexie(user.id);
+      return {
+        syncedCount: result.syncedCount,
+        failedCount: result.failedCount,
+        remainingCount: result.remainingCount,
+      };
+    } catch {
+      await refreshOfflineMetaFromDexie(user.id);
+      return { syncedCount: 0, failedCount: offlineMeta.failedCount, remainingCount: offlineMeta.pendingCount };
+    } finally {
+      outboxSyncingRef.current = false;
+      setOfflineMeta((prev) => ({ ...prev, syncing: false }));
+    }
+  }, [
+    betaInviteRequired,
+    completeCareTask,
+    mappedCollection.tasks,
+    offlineMeta.failedCount,
+    offlineMeta.pendingCount,
+    refreshOfflineMetaFromDexie,
+    reschedulePlantTask,
+    skipPlantTask,
+    snoozeCareTask,
+    todayYYYYMMDD,
+    user,
+    waterPlantWithUndo,
+  ]);
+
+  const syncOfflineRemindersNow = useCallback(
+    async (opts?: { vacationMode?: boolean }): Promise<void> => {
+      if (!user || betaInviteRequired || loading) return;
+      try {
+        await prefetchNext7DaysToDexie(user.id, mappedCollection.tasks, schedule);
+        await refreshOfflineMetaFromDexie(user.id);
+        if (opts?.vacationMode) return;
+        const handledBySw = await notifyServiceWorkerScheduleRefresh(user.id, schedule, opts);
+        if (!handledBySw) {
+          await dispatchDueOfflineReminders(user.id, schedule, new Date(), opts);
+        }
+      } catch {
+        // Non-blocking: local reminder check degrades gracefully if IndexedDB/SW unavailable
+      }
+    },
+    [betaInviteRequired, loading, mappedCollection.tasks, refreshOfflineMetaFromDexie, schedule, user],
+  );
+
+  // Mirror real collections & next 7 days of scheduled reminders into Dexie whenever data changes
+  useEffect(() => {
+    if (!user || betaInviteRequired || loading) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        await mirrorOwnerCollectionsToDexie(user.id, {
+          plants: mappedCollection.plants,
+          careTasks: mappedCollection.tasks,
+          healthHistory,
+          taskHistory: careLogs,
+          weatherAdjustments: mappedCollection.weatherAdjustments,
+          todayDateStr: todayYYYYMMDD,
+        });
+        await prefetchNext7DaysToDexie(user.id, mappedCollection.tasks, schedule);
+        if (!cancelled) {
+          await refreshOfflineMetaFromDexie(user.id);
+        }
+      } catch {
+        // IndexedDB unavailable in restricted environments
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    betaInviteRequired,
+    careLogs,
+    healthHistory,
+    loading,
+    mappedCollection.plants,
+    mappedCollection.tasks,
+    mappedCollection.weatherAdjustments,
+    refreshOfflineMetaFromDexie,
+    schedule,
+    todayYYYYMMDD,
+    user,
+  ]);
+
+  // Listen to Service Worker notification actions ("Done" / "Snooze 1h"), Background Sync flushes, and online reconnects
+  useEffect(() => {
+    if (!user || betaInviteRequired || typeof window === 'undefined') return;
+
+    const handleSwPayload = (msg: {
+      type?: string;
+      ownerId?: string;
+      taskId?: string;
+      action?: string;
+      eventId?: string;
+      triggeredAt?: string;
+    }) => {
+      if (!msg || typeof msg.type !== 'string') return;
+      if (msg.type === 'SW_NOTIFICATION_TASK_ACTION') {
+        if (msg.ownerId && msg.ownerId !== user.id) return;
+        const dedupeKey = msg.eventId || `${msg.type}:${msg.taskId}:${msg.action}`;
+        if (handledSwEventsRef.current.has(dedupeKey)) return;
+        handledSwEventsRef.current.add(dedupeKey);
+        if (handledSwEventsRef.current.size > 50) {
+          handledSwEventsRef.current.clear();
+        }
+        void refreshOfflineMetaFromDexie(user.id);
+        if (navigator.onLine) {
+          void flushOfflineOutbox();
+        }
+      } else if (msg.type === 'SW_REQUEST_OUTBOX_FLUSH') {
+        const dedupeKey = `${msg.type}:${msg.triggeredAt || ''}`;
+        if (handledSwEventsRef.current.has(dedupeKey)) return;
+        handledSwEventsRef.current.add(dedupeKey);
+        void flushOfflineOutbox();
+      }
+    };
+
+    const onSwMessage = (event: MessageEvent) => {
+      handleSwPayload(event.data || {});
+    };
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel('plantify-sw-sync');
+        channel.onmessage = (event) => handleSwPayload(event.data || {});
+      } catch {
+        channel = null;
+      }
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    const onOnlineReconnect = () => {
+      void flushOfflineOutbox();
+    };
+    window.addEventListener('online', onOnlineReconnect);
+
+    // Flush any queued offline mutations left from while the tab was closed
+    if (navigator.onLine) {
+      void flushOfflineOutbox();
+    }
+
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      if (channel) {
+        channel.close();
+      }
+      window.removeEventListener('online', onOnlineReconnect);
+    };
+  }, [betaInviteRequired, flushOfflineOutbox, refreshOfflineMetaFromDexie, user]);
+
+  const completeOAuthBetaInvite = useCallback(
+    async (inviteCode: string): Promise<void> => {
+      const activeUser = await ensureAuthenticatedUser();
+      await authorizeOAuthBetaInvite(inviteCode);
+      clearPendingOAuthInviteCode();
+      setBetaInviteRequired(false);
+      setBetaCheckError(null);
+      setLoading(true);
+      try {
+        await withTimeout(
+          Promise.all([syncProfileOnLogin(activeUser), fetchRealPlants(activeUser.id)]),
+          8000,
+          'Loading your plants timed out. Tap Retry to try again.',
+        );
+        loadedUserIdRef.current = activeUser.id;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [ensureAuthenticatedUser, fetchRealPlants, syncProfileOnLogin, withTimeout],
+  );
+
+  const retryBetaStatusCheck = useCallback(async (): Promise<void> => {
+    const activeUser = await ensureAuthenticatedUser();
+    setBetaCheckError(null);
+    const status = await withTimeout(
+      checkBetaAccessStatus(),
+      8000,
+      'Verifying closed-beta access timed out. Please try again.',
+    );
+    if (!status.authorized) {
+      setBetaInviteRequired(true);
+      return;
+    }
+    setBetaInviteRequired(false);
+    setLoading(true);
+    try {
+      await withTimeout(
+        Promise.all([syncProfileOnLogin(activeUser), fetchRealPlants(activeUser.id)]),
+        8000,
+        'Loading your plants timed out. Tap Retry to try again.',
+      );
+      loadedUserIdRef.current = activeUser.id;
+    } finally {
+      setLoading(false);
+    }
+  }, [ensureAuthenticatedUser, fetchRealPlants, syncProfileOnLogin, withTimeout]);
+
+  const cancelOAuthBetaInvite = useCallback(async (): Promise<void> => {
+    clearPendingOAuthInviteCode();
+    await cancelPendingBetaOAuth().catch(() => {});
+    await signOutSupabase('local').catch(() => {});
+    loadedUserIdRef.current = null;
+    setBetaInviteRequired(false);
+    setBetaCheckError(null);
+    setUser(null);
+  }, []);
+
   const offlineSyncState: OfflineSyncState = useMemo(
     () => ({
       isOnline,
-      pendingCount: 0,
-      failedCount: 0,
-      syncing: false,
+      pendingCount: offlineMeta.pendingCount,
+      failedCount: offlineMeta.failedCount,
+      syncing: offlineMeta.syncing,
       lastSyncedAt,
-      lastPrefetchedAt: lastSyncedAt,
-      prefetchedDays: 14,
-      prefetchedTaskCount: plantRows.length,
-      lastConflictCount: 0,
-      backgroundSyncSupported: false,
+      lastPrefetchedAt: offlineMeta.lastPrefetchedAt || lastSyncedAt,
+      prefetchedDays: 7,
+      prefetchedTaskCount: offlineMeta.prefetchedTaskCount || plantRows.length,
+      lastConflictCount: offlineMeta.lastConflictCount,
+      backgroundSyncSupported: offlineMeta.backgroundSyncSupported,
     }),
-    [isOnline, lastSyncedAt, plantRows.length],
+    [isOnline, lastSyncedAt, offlineMeta, plantRows.length],
   );
 
   const replanSmartSchedule14Days = useCallback(async () => {
@@ -2788,6 +3383,8 @@ export function useSupabasePlantify() {
   return {
     authReady,
     user,
+    betaInviteRequired,
+    betaCheckError,
     loading,
     error,
     profileRow,
@@ -2815,9 +3412,41 @@ export function useSupabasePlantify() {
     replanBusy,
     weatherError,
     offlineSyncState,
+    flushOfflineOutbox,
+    syncOfflineRemindersNow,
+    completeOAuthBetaInvite,
+    retryBetaStatusCheck,
+    cancelOAuthBetaInvite,
     refreshPlants: async () => {
-      if (!user) return [];
-      return fetchRealPlants(user.id);
+      setError(null);
+      try {
+        let activeUser = user;
+        if (!activeUser && isSupabaseConfigured) {
+          const client = requireSupabaseClient();
+          const { data } = await withTimeout(
+            client.auth.getUser(),
+            8000,
+            'Checking your session timed out. Please try again.',
+          );
+          activeUser = data.user ?? null;
+          setUser(activeUser);
+          setAuthReady(true);
+        }
+        if (!activeUser || betaInviteRequired) return [];
+        await flushOfflineOutbox();
+        const [, rows] = await withTimeout(
+          Promise.all([syncProfileOnLogin(activeUser), fetchRealPlants(activeUser.id)]),
+          8000,
+          'Loading your plants timed out. Tap Retry to try again.',
+        );
+        loadedUserIdRef.current = activeUser.id;
+        return rows;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to load your plants right now.');
+        return [];
+      } finally {
+        setLoading(false);
+      }
     },
     saveOwnerName,
     dismissOwnerNamePrompt,

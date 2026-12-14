@@ -1,8 +1,8 @@
 import type { NextFunction, Response as ExpressResponse } from 'express';
 import type { AuthenticatedRequest } from './auth.ts';
 
-export const DEFAULT_USER_DAILY_GEMINI_LIMIT = 40;
-export const DEFAULT_GLOBAL_DAILY_GEMINI_LIMIT = 1000;
+export const DEFAULT_USER_DAILY_GEMINI_LIMIT = 30;
+export const DEFAULT_GLOBAL_DAILY_GEMINI_LIMIT = 300;
 
 export interface GeminiQuotaConfig {
   userDailyLimit: number;

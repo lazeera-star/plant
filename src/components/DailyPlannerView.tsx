@@ -789,6 +789,7 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
                             <div className="flex flex-wrap gap-2">
                               <motion.button
                                 type="button"
+                                data-sound="none"
                                 disabled={isBusy}
                                 whileTap={prefersReducedMotion ? undefined : { scale: 0.96 }}
                                 onClick={() => void handleDone(task)}

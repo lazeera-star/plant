@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  getRoomFilterCounts,
+  matchesRoomFilters,
+  toggleRoomFilterSelection,
+} from '../src/lib/careGamification';
+import {
   classifyPlantMoistureTier,
   classifyPlantSoilCategory,
   matchesSoilOrMoistureFilter,
@@ -50,5 +55,49 @@ describe('Plants Collection Soil Type & Moisture Requirement Filter', () => {
     expect(matchesSoilOrMoistureFilter(monstera, monsteraProfile, null, 'soil:chunky')).toBe(true);
     expect(matchesSoilOrMoistureFilter(tulsi, tulsiProfile, null, 'soil:loamy')).toBe(true);
     expect(matchesSoilOrMoistureFilter(tulsi, tulsiProfile, null, 'moisture:high')).toBe(true);
+  });
+});
+
+describe('Plants Collection Multi-Select Room Filter Chips & Counts', () => {
+  it('toggles multiple room selections and resets cleanly via all or last deselection', () => {
+    let selected = toggleRoomFilterSelection([], 'balcony');
+    expect(selected).toEqual(['balcony']);
+
+    selected = toggleRoomFilterSelection(selected, 'kitchen');
+    expect(selected).toEqual(['balcony', 'kitchen']);
+
+    selected = toggleRoomFilterSelection(selected, 'balcony');
+    expect(selected).toEqual(['kitchen']);
+
+    selected = toggleRoomFilterSelection(selected, 'kitchen');
+    expect(selected).toEqual([]);
+
+    selected = toggleRoomFilterSelection(['balcony', 'bedroom'], 'all');
+    expect(selected).toEqual([]);
+  });
+
+  it('matches plants belonging to any selected room and all plants when none are selected', () => {
+    expect(matchesRoomFilters('Balcony', [])).toBe(true);
+    expect(matchesRoomFilters('Balcony', ['balcony', 'kitchen'])).toBe(true);
+    expect(matchesRoomFilters('Kitchen Sill', ['balcony', 'kitchen'])).toBe(true);
+    expect(matchesRoomFilters('Bedroom', ['balcony', 'kitchen'])).toBe(false);
+  });
+
+  it('computes accurate count badges for all rooms and each room chip', () => {
+    const counts = getRoomFilterCounts([
+      { confirmedLocation: 'East Balcony' },
+      { confirmedLocation: 'Terrace Garden' },
+      { confirmedLocation: 'Living Room Window' },
+      { confirmedLocation: 'Kitchen Sill' },
+      { confirmedLocation: 'Bedroom' },
+    ]);
+
+    expect(counts.all).toBe(5);
+    expect(counts.balcony).toBe(2);
+    expect(counts.living_room).toBe(1);
+    expect(counts.kitchen).toBe(1);
+    expect(counts.bedroom).toBe(1);
+    expect(counts.bathroom).toBe(0);
+    expect(counts.hallway).toBe(0);
   });
 });

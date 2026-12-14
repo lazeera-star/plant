@@ -71,21 +71,18 @@ export const AiCareGuideCard: React.FC<AiCareGuideCardProps> = ({
         <div className="flex items-start gap-2 min-w-0 flex-1">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            {sanitizeClientErrorMessage(
-              error,
-              isHi
-                ? 'इस पौधे की AI देखभाल गाइड अभी तैयार नहीं हो सकी।'
-                : 'Could not load the AI care guide right now.',
-            )}
+            {isHi
+              ? 'कुछ गड़बड़ हो गई, कृपया फिर से कोशिश करें'
+              : sanitizeClientErrorMessage(error, 'Something went wrong, try again')}
           </span>
         </div>
         {onRefresh && (
           <button
             type="button"
             onClick={onRefresh}
-            className="rounded-xl border border-[#C26A4A]/40 bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold min-h-[44px] sm:min-h-[36px]"
+            className="rounded-xl border border-[#C26A4A]/40 bg-white dark:bg-[#1A231E] px-4 py-2 text-xs font-semibold min-h-[48px] min-w-[48px]"
           >
-            {isHi ? 'फिर से कोशिश करें' : 'Try again'}
+            {isHi ? 'फिर से कोशिश करें' : 'Retry'}
           </button>
         )}
       </section>

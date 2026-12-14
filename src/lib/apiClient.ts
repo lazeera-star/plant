@@ -14,25 +14,41 @@ export interface ApiDebugEntry {
 export const FRIENDLY_AI_BUSY_TEXT =
   "Google's AI is busy right now. Please try again in a moment.";
 
+export const GENERIC_RETRY_ERROR_TEXT = 'Something went wrong, try again';
+
+export function isJsonResponse(resp: Response): boolean {
+  const contentType = resp.headers.get('content-type') || '';
+  return contentType.toLowerCase().includes('application/json');
+}
+
 /**
- * Ensures raw JSON error strings or stack traces never reach user-facing UI banners.
+ * Ensures raw HTML, JSON error strings, or stack traces never reach user-facing UI banners.
  * Raw payloads remain visible only in server logs and the test-mode ApiDebugPanel.
  */
 export function sanitizeClientErrorMessage(
   rawMessage: string,
-  fallback: string = FRIENDLY_AI_BUSY_TEXT,
+  fallback: string = GENERIC_RETRY_ERROR_TEXT,
 ): string {
   const cleaned = String(rawMessage || '').trim();
   if (!cleaned) return fallback;
   if (
-    cleaned.startsWith('{') ||
-    cleaned.includes('{"error"') ||
     cleaned.includes('"status":"UNAVAILABLE"') ||
     cleaned.includes('"code":503') ||
     cleaned.includes('"code": 503') ||
     cleaned.includes('RESOURCE_EXHAUSTED')
   ) {
     return FRIENDLY_AI_BUSY_TEXT;
+  }
+  if (
+    cleaned.startsWith('{') ||
+    cleaned.startsWith('[') ||
+    cleaned.startsWith('<') ||
+    cleaned.includes('{"error"') ||
+    /<!doctype\s+html|<html[\s>]|<\/html>|Server returned HTML|Unexpected token\s*['"]?<|Unexpected server response/i.test(
+      cleaned,
+    )
+  ) {
+    return fallback;
   }
   return cleaned;
 }
@@ -121,7 +137,7 @@ export async function parseApiResponse<T>(
   const rawBodyPreview = rawBody.slice(0, 500);
   const durationMs = Math.max(0, Date.now() - meta.startedAtMs);
 
-  const isJsonContentType = contentType.toLowerCase().includes('application/json');
+  const isJsonContentType = isJsonResponse(resp);
   if (!isJsonContentType) {
     recordDebugEntry({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -136,17 +152,13 @@ export async function parseApiResponse<T>(
       errorCode: 'NON_JSON_RESPONSE',
     });
 
-    const isHtml =
-      contentType.toLowerCase().includes('text/html') || /^\s*<!doctype\s+html|^\s*<html/i.test(rawBodyPreview);
     throw new ApiClientError({
-      message: isHtml
-        ? `Server returned HTML instead of JSON for ${meta.url} (HTTP ${status}, content-type: ${contentType || 'text/html'}). Check that Express API routes are running.`
-        : `Unexpected server response for ${meta.url} (HTTP ${status}). Please try again.`,
+      message: GENERIC_RETRY_ERROR_TEXT,
       status,
       code: 'NON_JSON_RESPONSE',
       contentType,
       rawBodyPreview,
-      retryable: status === 503 || status === 502,
+      retryable: true,
     });
   }
 
@@ -167,12 +179,12 @@ export async function parseApiResponse<T>(
       errorCode: 'MALFORMED_JSON',
     });
     throw new ApiClientError({
-      message: `The server returned an unreadable response (HTTP ${status}). Please try again.`,
+      message: GENERIC_RETRY_ERROR_TEXT,
       status,
       code: 'MALFORMED_JSON',
       contentType,
       rawBodyPreview,
-      retryable: status === 503 || status === 502,
+      retryable: true,
     });
   }
 
@@ -200,7 +212,7 @@ export async function parseApiResponse<T>(
       ? parsed.error
       : status === 503 || status === 429
       ? FRIENDLY_AI_BUSY_TEXT
-      : `Request failed (HTTP ${status}). Please try again.`;
+      : GENERIC_RETRY_ERROR_TEXT;
 
   const retryAfterNum =
     typeof envelopeError?.retryAfterSeconds === 'number'

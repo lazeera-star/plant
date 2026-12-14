@@ -167,7 +167,7 @@ describe('Express Protected Security, JSON 404 & Client Content-Type Guards', ()
         expect(notFoundResp.headers.get('content-type') || '').toContain('application/json');
         const body = (await notFoundResp.json()) as { ok?: boolean; error?: { code?: string; message?: string } };
         expect(body.ok).toBe(false);
-        expect(body.error?.code).toBe('NOT_FOUND');
+        expect(body.error?.code).toBe('not_found');
       }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -193,7 +193,7 @@ describe('Express Protected Security, JSON 404 & Client Content-Type Guards', ()
         err.code === 'NON_JSON_RESPONSE' &&
         err.status === 200 &&
         err.contentType.includes('text/html') &&
-        err.message.includes('HTML instead of JSON')
+        err.message === 'Something went wrong, try again'
       );
     });
 

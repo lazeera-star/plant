@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
-  BookOpen,
+  Award,
   Calendar,
   CalendarCheck2,
   Camera,
   CloudRain,
+  Flame,
   Globe,
-  Home,
   Leaf,
   LogOut,
   MessageCircle,
@@ -15,15 +15,19 @@ import {
   Sprout,
   SunMoon,
   ThermometerSun,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { ApiDebugPanel } from './components/ApiDebugPanel';
 import { AuthGate } from './components/AuthGate';
 import { CalendarView } from './components/CalendarView';
 import { DailyPlannerView } from './components/DailyPlannerView';
 import { DashboardView } from './components/DashboardView';
 import { EmergencyCaretakerPanel } from './components/EmergencyCaretakerPanel';
+import { TabErrorBoundary } from './components/ErrorBoundary';
+import { GameProgressSheet } from './components/GameProgressSheet';
 import { IdentifyPlantView } from './components/IdentifyPlantView';
+import { LevelUpModal } from './components/LevelUpModal';
 import { OfflineIndicator, OfflineSyncStatusBadge, PWAInstallButton } from './components/PWAInstallButton';
 import { PlantAssistantView } from './components/PlantAssistantView';
 import { PlantHelperDrawer } from './components/PlantHelperDrawer';
@@ -33,6 +37,7 @@ import { SettingsSecurityView } from './components/SettingsSecurityView';
 import { VoiceAssistantModal } from './components/VoiceAssistantModal';
 import { WaterUndoToast, type WaterToastPayload } from './components/WaterUndoToast';
 import { useCareCardGamification } from './hooks/useCareCardGamification';
+import { useGameProgress } from './hooks/useGameProgress';
 import {
   useSupabasePlantify,
   type ScheduleUndoSnapshot,
@@ -42,11 +47,23 @@ import i18n, { SUPPORTED_LANGUAGES, applyDocumentLanguage } from './i18n';
 import { sanitizeClientErrorMessage } from './lib/apiClient';
 import { getDisplayCommonName } from './lib/botanicalPlainLanguage';
 import type { StampAwardReceipt } from './lib/careGamification';
+import { normalizeGameActionType, type GameRewardReceipt } from './lib/gameEngine';
 import { formatTimeInTimezone } from './lib/scheduler';
 import { evaluateHeaderWeatherAlerts } from './lib/smartWateringEngine';
+import {
+  hasUserUnlockedSound,
+  initSoundGestureListener,
+  isCurrentlyQuietHours,
+  play,
+  playSequence,
+  setSoundQuietHoursSchedule,
+  useSoundPreferences,
+} from './lib/sound';
 import { requireSupabaseClient } from './lib/supabase';
 import { formatTime12h } from './lib/timeFormat';
 import type { CareTask, SupportedLanguage, ThemePreference } from './types';
+
+const VictoryConfetti = lazy(() => import('./components/VictoryConfetti'));
 
 type NavView =
   | 'dashboard'
@@ -65,6 +82,7 @@ type UndoContext =
       kind: 'water';
       snapshot: WaterUndoSnapshot;
       stampReceipt?: StampAwardReceipt;
+      gameReceipt?: GameRewardReceipt;
     }
   | {
       kind: 'schedule';
@@ -93,6 +111,15 @@ export default function App() {
   const { t } = useTranslation();
   const data = useSupabasePlantify();
   const { careCard, awardWaterStamp, undoStampReceipt } = useCareCardGamification(data.user?.id);
+  const game = useGameProgress({
+    userId: data.user?.id,
+    todayYYYYMMDD: data.todayYYYYMMDD,
+    plants: data.plants,
+    careLogs: data.careLogs,
+    plantScans: data.plantScans,
+    healthHistory: data.healthHistory,
+  });
+  const soundPrefs = useSoundPreferences();
 
   const [activeView, setActiveView] = useState<NavView>('dashboard');
   const [selectedPlantId, setSelectedPlantId] = useState<string | null>(null);
@@ -102,16 +129,38 @@ export default function App() {
   const [plannerBanner, setPlannerBanner] = useState<string | null>(null);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [helperDrawerOpen, setHelperDrawerOpen] = useState(false);
+  const [progressSheetOpen, setProgressSheetOpen] = useState(false);
+  const [levelUpModalLevel, setLevelUpModalLevel] = useState<number | null>(null);
+  const [victoryConfettiActive, setVictoryConfettiActive] = useState(false);
 
   const [recentCoinBurst, setRecentCoinBurst] = useState<{
     id: number;
     coins: number;
+    xp?: number;
     completedCard: boolean;
   } | null>(null);
   const [waterToast, setWaterToast] = useState<WaterToastPayload | null>(null);
   const [headerNow, setHeaderNow] = useState(() => new Date());
+  const [bootTimedOut, setBootTimedOut] = useState(false);
   const undoContextRef = useRef<UndoContext | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const prevStreakRef = useRef<number | null>(null);
+  const prevUnlockedBadgeIdsRef = useRef<Set<string> | null>(null);
+  const lastCelebrationSoundAtRef = useRef<number>(0);
+  const seenReminderKeysRef = useRef<Set<string> | null>(null);
+
+  const isTopLevelLoading = !data.authReady || (Boolean(data.user) && data.loading);
+
+  useEffect(() => {
+    if (!isTopLevelLoading) {
+      setBootTimedOut(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setBootTimedOut(true);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [isTopLevelLoading]);
 
   useEffect(() => {
     if (data.profile?.language) {
@@ -142,6 +191,7 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    initSoundGestureListener();
     const clockTimer = window.setInterval(() => setHeaderNow(new Date()), 30_000);
     return () => {
       window.clearInterval(clockTimer);
@@ -150,6 +200,129 @@ export default function App() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    setSoundQuietHoursSchedule(data.schedule);
+  }, [data.schedule]);
+
+  // Play celebration chime when a real user action increments streak or unlocks a new badge (never on page load)
+  useEffect(() => {
+    if (!data.user || data.loading) {
+      prevStreakRef.current = null;
+      prevUnlockedBadgeIdsRef.current = null;
+      return;
+    }
+    const unlockedIds = new Set(game.badges.filter((b) => b.unlocked).map((b) => b.id));
+    if (prevStreakRef.current === null || prevUnlockedBadgeIdsRef.current === null) {
+      prevStreakRef.current = game.streak.currentStreak;
+      prevUnlockedBadgeIdsRef.current = unlockedIds;
+      return;
+    }
+
+    const streakIncreased = game.streak.currentStreak > prevStreakRef.current;
+    let newlyUnlockedBadge = false;
+    for (const id of unlockedIds) {
+      if (!prevUnlockedBadgeIdsRef.current.has(id)) {
+        newlyUnlockedBadge = true;
+        break;
+      }
+    }
+
+    prevStreakRef.current = game.streak.currentStreak;
+    prevUnlockedBadgeIdsRef.current = unlockedIds;
+
+    if ((streakIncreased || newlyUnlockedBadge) && Date.now() - lastCelebrationSoundAtRef.current > 1500) {
+      lastCelebrationSoundAtRef.current = Date.now();
+      play('levelUp');
+    }
+  }, [data.loading, data.user, game.badges, game.streak.currentStreak]);
+
+  // Surface in-app reminder toast + play('notification') when a scheduled task reaches its due time (never on page load)
+  useEffect(() => {
+    if (!data.user || data.loading || data.betaInviteRequired) {
+      seenReminderKeysRef.current = null;
+      return;
+    }
+    const nowHHMM = formatTimeInTimezone(headerNow, data.schedule?.timezone);
+    const dueNowToday = data.tasks.filter(
+      (tk) =>
+        tk.scheduledDate === data.todayYYYYMMDD &&
+        tk.status !== 'completed' &&
+        tk.status !== 'skipped' &&
+        (tk.recommendedTime || '09:00') <= nowHHMM,
+    );
+
+    if (seenReminderKeysRef.current === null) {
+      const seeded = new Set<string>();
+      for (const tk of dueNowToday) {
+        seeded.add(`${tk.id}:${data.todayYYYYMMDD}`);
+      }
+      seenReminderKeysRef.current = seeded;
+      return;
+    }
+
+    if (game.streak.vacationMode || !hasUserUnlockedSound() || isCurrentlyQuietHours(headerNow)) {
+      return;
+    }
+
+    const freshDue = dueNowToday.find(
+      (tk) => !seenReminderKeysRef.current!.has(`${tk.id}:${data.todayYYYYMMDD}`),
+    );
+    if (!freshDue) return;
+
+    seenReminderKeysRef.current.add(`${freshDue.id}:${data.todayYYYYMMDD}`);
+    const label = getDisplayCommonName(freshDue.plantName, undefined, language);
+    const timeLabel = formatTime12h(freshDue.recommendedTime, language);
+    showUndoToast(
+      {
+        kind: 'notification',
+        plantName: label,
+        message:
+          language === 'hi'
+            ? `देखभाल रिमाइंडर: ${label} (${timeLabel})`
+            : `Care reminder: ${label} (${timeLabel})`,
+        canUndo: false,
+      },
+      null,
+    );
+  }, [
+    data.betaInviteRequired,
+    data.loading,
+    data.schedule,
+    data.tasks,
+    data.todayYYYYMMDD,
+    data.user,
+    game.streak.vacationMode,
+    headerNow,
+    language,
+  ]);
+
+  // Trigger Dexie/Service-Worker offline reminder checks on tab wake, visibility change, and clock ticks
+  useEffect(() => {
+    if (!data.user || data.loading || data.betaInviteRequired) return;
+    const runReminderSync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void data.syncOfflineRemindersNow({ vacationMode: game.streak.vacationMode });
+    };
+
+    runReminderSync();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runReminderSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    data.betaInviteRequired,
+    data.loading,
+    data.syncOfflineRemindersNow,
+    data.user,
+    game.streak.vacationMode,
+    headerNow,
+  ]);
 
   const handleLanguageChange = async (lang: SupportedLanguage) => {
     setLanguage(lang);
@@ -192,6 +365,13 @@ export default function App() {
   const showUndoToast = (payload: Omit<WaterToastPayload, 'id'>, ctx: UndoContext | null) => {
     const toastId = Date.now();
     undoContextRef.current = ctx;
+    if (payload.kind === 'error') {
+      play('error');
+    } else if (payload.kind === 'notification') {
+      play('notification');
+    } else if (payload.kind === 'schedule') {
+      play('toast');
+    }
     setWaterToast({
       ...payload,
       id: toastId,
@@ -206,52 +386,188 @@ export default function App() {
     return toastId;
   };
 
-  const handleWaterPlantWithStamp = async (plantId: string, displayName?: string) => {
-    const snapshot = await data.waterPlantWithUndo(plantId);
-    if (!snapshot) return;
-    const receipt = awardWaterStamp();
-    const label = displayName || snapshot.plantName;
-    const toastId = showUndoToast(
-      {
-        kind: 'water',
-        plantName: label,
-        coinsAwarded: receipt.coinsAwarded,
-        completedCardNow: receipt.completedCardNow,
-        canUndo: true,
-      },
-      {
-        kind: 'water',
-        snapshot,
-        stampReceipt: receipt,
-      },
+  const willFinishAllTodaysTasks = (completedPlantId: string, completedTaskType: string) => {
+    const dueNow = data.tasks.filter(
+      (tk) =>
+        tk.scheduledDate <= data.todayYYYYMMDD &&
+        tk.status !== 'completed' &&
+        tk.status !== 'skipped',
     );
+    if (dueNow.length === 0) return false;
+    const remaining = dueNow.filter(
+      (tk) => !(tk.plantId === completedPlantId && tk.taskType === completedTaskType),
+    );
+    return remaining.length === 0;
+  };
 
-    setRecentCoinBurst({
-      id: toastId,
-      coins: receipt.coinsAwarded,
-      completedCard: receipt.completedCardNow,
-    });
-    window.setTimeout(() => {
-      setRecentCoinBurst((curr) => (curr?.id === toastId ? null : curr));
-    }, 1800);
+  const showFriendlyErrorToast = (plantName: string, err: unknown, fallbackEn: string, fallbackHi: string) => {
+    const raw = err instanceof Error ? err.message : '';
+    const msg = sanitizeClientErrorMessage(raw, language === 'hi' ? fallbackHi : fallbackEn);
+    showUndoToast(
+      {
+        kind: 'error',
+        plantName,
+        message: msg,
+        canUndo: false,
+      },
+      null,
+    );
+  };
+
+  const triggerRewardCelebrations = (
+    receipt: GameRewardReceipt,
+    finishedAllToday: boolean,
+    burstId: number,
+  ) => {
+    if (receipt.leveledUp) {
+      setLevelUpModalLevel(receipt.newLevel);
+    }
+    if (finishedAllToday) {
+      setVictoryConfettiActive(true);
+    }
+    if (receipt.eligible && (receipt.coinsAwarded > 0 || receipt.xpAwarded > 0)) {
+      setRecentCoinBurst({
+        id: burstId,
+        coins: receipt.coinsAwarded,
+        xp: receipt.xpAwarded,
+        completedCard: receipt.completedAlbumNow,
+      });
+      window.setTimeout(() => {
+        setRecentCoinBurst((curr) => (curr?.id === burstId ? null : curr));
+      }, 1800);
+    }
+  };
+
+  const handleWaterPlantWithStamp = async (plantId: string, displayName?: string) => {
+    const finishedAllToday = willFinishAllTodaysTasks(plantId, 'watering');
+    const matchedTask =
+      data.tasks.find((tk) => tk.plantId === plantId && tk.taskType === 'watering') ||
+      data.tasks.find((tk) => tk.plantId === plantId);
+    const matchedRow = data.plantRows.find((r) => r.id === plantId);
+    const scheduledDate = matchedTask?.scheduledDate || matchedRow?.next_due_date;
+    const scheduledTimeHHMM = matchedTask?.recommendedTime;
+
+    try {
+      const snapshot = await data.waterPlantWithUndo(plantId);
+      if (!snapshot) return;
+
+      const gameReceipt = game.recordAction({
+        actionType: 'watering',
+        plantId,
+        scheduledDate,
+        scheduledTimeHHMM,
+        todayYYYYMMDD: data.todayYYYYMMDD,
+        completesDailyGoal: finishedAllToday,
+      });
+
+      const stampReceipt = gameReceipt.eligible ? awardWaterStamp() : undefined;
+      const label = displayName || snapshot.plantName;
+
+      // Play sounds ONLY after watering succeeds; Victory overrides small sounds; sequences spaced 120ms apart
+      if (finishedAllToday) {
+        lastCelebrationSoundAtRef.current = Date.now();
+        play('victory');
+      } else if (gameReceipt.leveledUp || stampReceipt?.completedCardNow || gameReceipt.completedAlbumNow) {
+        lastCelebrationSoundAtRef.current = Date.now();
+        playSequence(['water', 'levelUp']);
+      } else if (gameReceipt.eligible) {
+        playSequence(['water', 'coin', 'stamp']);
+      } else {
+        play('water');
+      }
+
+      const rewardSuffixEn = gameReceipt.eligible
+        ? ` · +${gameReceipt.xpAwarded} XP · +${gameReceipt.coinsAwarded} coins`
+        : '';
+      const rewardSuffixHi = gameReceipt.eligible
+        ? ` · +${gameReceipt.xpAwarded} XP · +${gameReceipt.coinsAwarded} कॉइन`
+        : '';
+
+      const subMessage =
+        finishedAllToday
+          ? language === 'hi'
+            ? 'बढ़िया काम — आप चाहें तो केयरटेकर को WhatsApp अपडेट भेज सकते हैं।'
+            : 'Great care today — send your caretaker a quick WhatsApp update anytime.'
+          : gameReceipt.reason === 'too_early'
+          ? language === 'hi'
+            ? 'देखभाल दर्ज हो गई (समय से पहले पूर्ण कार्य पर XP नहीं जुड़ता)।'
+            : 'Care logged (tasks completed well before due time earn no XP).'
+          : gameReceipt.reason === 'daily_cap'
+          ? language === 'hi'
+            ? 'देखभाल दर्ज हो गई (इस पौधे का आज का इनाम पहले मिल चुका है)।'
+            : 'Care logged (today’s reward for this plant was already collected).'
+          : undefined;
+
+      const toastId = showUndoToast(
+        finishedAllToday
+          ? {
+              kind: 'victory',
+              plantName: label,
+              coinsAwarded: gameReceipt.coinsAwarded,
+              completedCardNow: Boolean(stampReceipt?.completedCardNow || gameReceipt.completedAlbumNow),
+              message:
+                language === 'hi'
+                  ? `आज के सभी काम पूरे! ${label} को पानी दिया गया${rewardSuffixHi}`
+                  : `All done for today! Watered ${label}${rewardSuffixEn}`,
+              subMessage,
+              canUndo: true,
+            }
+          : {
+              kind: 'water',
+              plantName: label,
+              coinsAwarded: gameReceipt.coinsAwarded,
+              completedCardNow: Boolean(stampReceipt?.completedCardNow || gameReceipt.completedAlbumNow),
+              message:
+                language === 'hi'
+                  ? `${label} को पानी दिया गया${rewardSuffixHi}`
+                  : `Watered ${label}${rewardSuffixEn}`,
+              subMessage,
+              canUndo: true,
+            },
+        {
+          kind: 'water',
+          snapshot,
+          stampReceipt,
+          gameReceipt,
+        },
+      );
+
+      triggerRewardCelebrations(gameReceipt, finishedAllToday, toastId);
+    } catch (err) {
+      showFriendlyErrorToast(
+        displayName || (language === 'hi' ? 'पौधा' : 'Plant'),
+        err,
+        'Could not save watering right now. Your plant state was restored.',
+        'अभी पानी का रिकॉर्ड सहेजा नहीं जा सका। पिछली स्थिति वापस कर दी गई है।',
+      );
+    }
   };
 
   const handleSkipTaskWithUndo = async (task: CareTask) => {
-    const snapshot = await data.skipPlantTask(task.plantId);
-    if (!snapshot) return;
     const label = getDisplayCommonName(task.plantName, undefined, language);
-    showUndoToast(
-      {
-        kind: 'schedule',
-        plantName: label,
-        message:
-          language === 'hi'
-            ? `${label} के लिए इस बार पानी छोड़ा गया`
-            : `Skipped watering cycle for ${label}`,
-        canUndo: true,
-      },
-      { kind: 'water', snapshot },
-    );
+    try {
+      const snapshot = await data.skipPlantTask(task.plantId);
+      if (!snapshot) return;
+      showUndoToast(
+        {
+          kind: 'schedule',
+          plantName: label,
+          message:
+            language === 'hi'
+              ? `${label} के लिए इस बार पानी छोड़ा गया`
+              : `Skipped watering cycle for ${label}`,
+          canUndo: true,
+        },
+        { kind: 'water', snapshot },
+      );
+    } catch (err) {
+      showFriendlyErrorToast(
+        label,
+        err,
+        'Could not skip this task right now. Please try again.',
+        'अभी यह कार्य छोड़ा नहीं जा सका। कृपया फिर प्रयास करें।',
+      );
+    }
   };
 
   const handleCompleteCareTask = async (task: CareTask) => {
@@ -259,22 +575,75 @@ export default function App() {
       await handleWaterPlantWithStamp(task.plantId, task.plantName);
       return;
     }
-    const res = await data.completeCareTask(task);
     const label = getDisplayCommonName(task.plantName, undefined, language);
-    const typeLabel = t(`taskTypes.${task.taskType}`);
-    const nextDate = res.nextDueDate || '';
-    showUndoToast(
-      {
-        kind: 'schedule',
-        plantName: label,
-        message:
-          language === 'hi'
-            ? `${label} · ${typeLabel} पूर्ण${nextDate ? ` (अगला: ${nextDate})` : ''}`
-            : `${label} · ${typeLabel} done${nextDate ? ` (next: ${nextDate})` : ''}`,
-        canUndo: false,
-      },
-      null,
-    );
+    const finishedAllToday = willFinishAllTodaysTasks(task.plantId, task.taskType);
+    try {
+      const res = await data.completeCareTask(task);
+      const actionType = normalizeGameActionType(task.taskType);
+      const gameReceipt = game.recordAction({
+        actionType,
+        plantId: task.plantId,
+        scheduledDate: task.scheduledDate,
+        scheduledTimeHHMM: task.recommendedTime,
+        todayYYYYMMDD: data.todayYYYYMMDD,
+        completesDailyGoal: finishedAllToday,
+      });
+
+      const typeLabel = t(`taskTypes.${task.taskType}`);
+      const nextDate = res.nextDueDate || '';
+
+      // Play sounds ONLY after task completion succeeds; Victory overrides small sounds
+      if (finishedAllToday) {
+        lastCelebrationSoundAtRef.current = Date.now();
+        play('victory');
+      } else if (gameReceipt.leveledUp) {
+        lastCelebrationSoundAtRef.current = Date.now();
+        playSequence(['taskDone', 'levelUp']);
+      } else if (gameReceipt.eligible) {
+        playSequence(['taskDone', 'coin', 'stamp']);
+      } else {
+        play('taskDone');
+      }
+
+      const rewardSuffixEn = gameReceipt.eligible
+        ? ` · +${gameReceipt.xpAwarded} XP · +${gameReceipt.coinsAwarded} coins`
+        : '';
+      const rewardSuffixHi = gameReceipt.eligible
+        ? ` · +${gameReceipt.xpAwarded} XP · +${gameReceipt.coinsAwarded} कॉइन`
+        : '';
+
+      const toastId = showUndoToast(
+        {
+          kind: finishedAllToday ? 'victory' : 'task',
+          plantName: label,
+          coinsAwarded: gameReceipt.coinsAwarded,
+          message: finishedAllToday
+            ? language === 'hi'
+              ? `आज के सभी काम पूरे! ${label} · ${typeLabel} पूर्ण${rewardSuffixHi}`
+              : `All done for today! ${label} · ${typeLabel} complete${rewardSuffixEn}`
+            : language === 'hi'
+            ? `${label} · ${typeLabel} पूर्ण${rewardSuffixHi}${nextDate ? ` (अगला: ${nextDate})` : ''}`
+            : `${label} · ${typeLabel} done${rewardSuffixEn}${nextDate ? ` (next: ${nextDate})` : ''}`,
+          subMessage:
+            gameReceipt.reason === 'too_early'
+              ? language === 'hi'
+                ? 'समय से पहले पूर्ण कार्य पर XP नहीं जुड़ता।'
+                : 'Completed ahead of schedule — logged without early XP.'
+              : undefined,
+          canUndo: false,
+        },
+        null,
+      );
+
+      triggerRewardCelebrations(gameReceipt, finishedAllToday, toastId);
+    } catch (err) {
+      showFriendlyErrorToast(
+        label,
+        err,
+        'Could not mark this care task done right now. Please try again.',
+        'यह देखभाल कार्य अभी सहेजा नहीं जा सका। कृपया फिर प्रयास करें।',
+      );
+    }
   };
 
   const handleRescheduleWithUndo = async (
@@ -284,58 +653,86 @@ export default function App() {
     snoozed?: boolean,
     snoozeLabel?: string,
   ) => {
-    const snapshot = await data.snoozeCareTask(
-      task,
-      newDate,
-      newTime,
-      snoozed,
-      snoozeLabel,
-    );
     const label = getDisplayCommonName(task.plantName, undefined, language);
-    const time12 = formatTime12h(newTime || task.recommendedTime, language);
-    showUndoToast(
-      {
-        kind: 'schedule',
-        plantName: label,
-        message: snoozed
-          ? language === 'hi'
-            ? `${label} को ${newDate} · ${time12} पर स्नूज़ किया गया`
-            : `Snoozed ${label} to ${newDate} · ${time12}`
-          : language === 'hi'
-          ? `${label} का समय बदला: ${newDate} · ${time12}`
-          : `Rescheduled ${label} to ${newDate} · ${time12}`,
-        canUndo: Boolean(snapshot),
-      },
-      snapshot ? { kind: 'schedule', snapshot } : null,
-    );
+    try {
+      const snapshot = await data.snoozeCareTask(
+        task,
+        newDate,
+        newTime,
+        snoozed,
+        snoozeLabel,
+      );
+      const time12 = formatTime12h(newTime || task.recommendedTime, language);
+      showUndoToast(
+        {
+          kind: 'schedule',
+          plantName: label,
+          message: snoozed
+            ? language === 'hi'
+              ? `${label} को ${newDate} · ${time12} पर स्नूज़ किया गया`
+              : `Snoozed ${label} to ${newDate} · ${time12}`
+            : language === 'hi'
+            ? `${label} का समय बदला: ${newDate} · ${time12}`
+            : `Rescheduled ${label} to ${newDate} · ${time12}`,
+          canUndo: Boolean(snapshot),
+        },
+        snapshot ? { kind: 'schedule', snapshot } : null,
+      );
+    } catch (err) {
+      showFriendlyErrorToast(
+        label,
+        err,
+        'Could not reschedule this task right now. Please try again.',
+        'अभी समय बदला नहीं जा सका। कृपया फिर प्रयास करें।',
+      );
+    }
   };
 
   const handleKeepOriginalScheduleWithUndo = async (task: CareTask) => {
-    const originalDate = task.originalScheduledDate || task.scheduledDate;
-    const snapshot = await data.keepOriginalSchedule(task.plantId, originalDate);
-    if (!snapshot) return;
     const label = getDisplayCommonName(task.plantName, undefined, language);
-    showUndoToast(
-      {
-        kind: 'schedule',
-        plantName: label,
-        message:
-          language === 'hi'
-            ? `${label} के लिए मूल समय (${originalDate}) रखा गया`
-            : `Kept original schedule for ${label} (${originalDate})`,
-        canUndo: true,
-      },
-      { kind: 'schedule', snapshot },
-    );
+    try {
+      const originalDate = task.originalScheduledDate || task.scheduledDate;
+      const snapshot = await data.keepOriginalSchedule(task.plantId, originalDate);
+      if (!snapshot) return;
+      showUndoToast(
+        {
+          kind: 'schedule',
+          plantName: label,
+          message:
+            language === 'hi'
+              ? `${label} के लिए मूल समय (${originalDate}) रखा गया`
+              : `Kept original schedule for ${label} (${originalDate})`,
+          canUndo: true,
+        },
+        { kind: 'schedule', snapshot },
+      );
+    } catch (err) {
+      showFriendlyErrorToast(
+        label,
+        err,
+        'Could not restore the original schedule right now.',
+        'अभी मूल समय वापस नहीं किया जा सका।',
+      );
+    }
   };
 
   const handleReplan14Days = async () => {
-    const summary = await data.replanSmartSchedule14Days();
-    setPlannerBanner(
-      language === 'hi'
-        ? `अगले 14 दिनों की योजना अपडेट हुई · ${summary.updatedCount} पौधे, ${summary.adjustmentsCount} मौसम समायोजन।`
-        : `Smart 14-day schedule refreshed · ${summary.updatedCount} plant(s), ${summary.adjustmentsCount} weather adjustment(s).`,
-    );
+    try {
+      const summary = await data.replanSmartSchedule14Days();
+      play('taskDone');
+      setPlannerBanner(
+        language === 'hi'
+          ? `अगले 14 दिनों की योजना अपडेट हुई · ${summary.updatedCount} पौधे, ${summary.adjustmentsCount} मौसम समायोजन।`
+          : `Smart 14-day schedule refreshed · ${summary.updatedCount} plant(s), ${summary.adjustmentsCount} weather adjustment(s).`,
+      );
+    } catch (err) {
+      showFriendlyErrorToast(
+        language === 'hi' ? 'शेड्यूल' : 'Schedule',
+        err,
+        'Could not refresh the 14-day plan right now.',
+        'अभी 14 दिन की योजना अपडेट नहीं हो सकी।',
+      );
+    }
   };
 
   const handleUndoAction = async () => {
@@ -348,13 +745,125 @@ export default function App() {
         if (ctx.stampReceipt) {
           undoStampReceipt(ctx.stampReceipt);
         }
+        if (ctx.gameReceipt) {
+          game.undoAction(ctx.gameReceipt);
+        }
       } else {
         await data.undoScheduleChange(ctx.snapshot);
       }
+      play('undo');
       undoContextRef.current = null;
       setWaterToast(null);
-    } catch {
+    } catch (err) {
       setWaterToast((curr) => (curr ? { ...curr, undoing: false } : null));
+      showFriendlyErrorToast(
+        language === 'hi' ? 'पूर्ववत' : 'Undo',
+        err,
+        'Could not undo that change right now. Please try again.',
+        'अभी बदलाव वापस नहीं किया जा सका। कृपया फिर प्रयास करें।',
+      );
+    }
+  };
+
+  const handleAddPlantWithReward: typeof data.addRealPlant = async (params) => {
+    const created = await data.addRealPlant(params);
+    const createdId =
+      created && typeof created === 'object' && 'id' in created
+        ? String((created as { id?: string }).id || '')
+        : undefined;
+    const receipt = game.recordAction({
+      actionType: 'add_plant',
+      plantId: createdId || `plant_${Date.now()}`,
+      todayYYYYMMDD: data.todayYYYYMMDD,
+    });
+    if (receipt.leveledUp) {
+      lastCelebrationSoundAtRef.current = Date.now();
+      setLevelUpModalLevel(receipt.newLevel);
+      playSequence(['stamp', 'levelUp']);
+    } else if (receipt.eligible) {
+      playSequence(['stamp', 'coin']);
+    }
+    return created;
+  };
+
+  const handleAddMultiplePlantsWithReward: typeof data.addMultiplePlantsFromCatalog = async (selections) => {
+    const ids = await data.addMultiplePlantsFromCatalog(selections);
+    let leveledUpTo: number | null = null;
+    for (const id of ids) {
+      const receipt = game.recordAction({
+        actionType: 'add_plant',
+        plantId: id,
+        todayYYYYMMDD: data.todayYYYYMMDD,
+      });
+      if (receipt.leveledUp) {
+        leveledUpTo = receipt.newLevel;
+      }
+    }
+    if (leveledUpTo !== null) {
+      lastCelebrationSoundAtRef.current = Date.now();
+      setLevelUpModalLevel(leveledUpTo);
+      playSequence(['stamp', 'levelUp']);
+    } else if (ids.length > 0) {
+      playSequence(['stamp', 'coin']);
+    }
+    return ids;
+  };
+
+  const handleAddIdentifiedPlantWithReward: typeof data.addIdentifiedPlantFromCamera = async (params) => {
+    const created = await data.addIdentifiedPlantFromCamera(params);
+    const receipt = game.recordAction({
+      actionType: 'add_plant',
+      plantId: created.plantId || `scan_plant_${Date.now()}`,
+      todayYYYYMMDD: data.todayYYYYMMDD,
+    });
+    if (receipt.leveledUp) {
+      lastCelebrationSoundAtRef.current = Date.now();
+      setLevelUpModalLevel(receipt.newLevel);
+      playSequence(['stamp', 'levelUp']);
+    } else if (receipt.eligible) {
+      playSequence(['stamp', 'coin']);
+    }
+    return created;
+  };
+
+  const handleSaveScanRecordWithReward: typeof data.savePlantScanRecord = (record) => {
+    const saved = data.savePlantScanRecord(record);
+    const receipt = game.recordAction({
+      actionType: 'scan',
+      todayYYYYMMDD: data.todayYYYYMMDD,
+    });
+    let isNewSpecies = false;
+    if (record.mode === 'identify' && record.identified && (record.commonName || record.scientificName)) {
+      isNewSpecies = game.recordSpeciesDiscovery({
+        commonName: record.commonName || record.scientificName || 'Plant',
+        scientificName: record.scientificName,
+        category: record.category,
+        date: data.todayYYYYMMDD,
+      });
+    }
+    if (receipt.leveledUp) {
+      lastCelebrationSoundAtRef.current = Date.now();
+      setLevelUpModalLevel(receipt.newLevel);
+      play('levelUp');
+    } else if (isNewSpecies) {
+      play('stamp');
+    }
+    return saved;
+  };
+
+  const handleApplyTreatmentPlanWithReward: typeof data.applyDiagnosisTreatmentPlan = async (params) => {
+    const result = await data.applyDiagnosisTreatmentPlan(params);
+    game.recordPlantTreatment();
+    return result;
+  };
+
+  const handleToggleHealthResolvedWithReward: typeof data.toggleHealthResolved = async (
+    entryId,
+    resolved,
+  ) => {
+    await data.toggleHealthResolved(entryId, resolved);
+    if (resolved) {
+      game.recordPlantTreatment();
     }
   };
 
@@ -385,15 +894,55 @@ export default function App() {
     </div>
   );
 
+  const renderBootTimeoutError = () => (
+    <div
+      role="alert"
+      data-testid="boot-timeout-error"
+      className="min-h-[100dvh] flex items-center justify-center bg-[#F7F3E8] dark:bg-[#111714] px-4 py-8"
+    >
+      <div className="max-w-md w-full rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 sm:p-8 text-center space-y-4">
+        <h2 className="font-display text-xl font-semibold text-[#123524] dark:text-[#F3EFE6]">
+          {language === 'hi' ? 'पौधे लोड होने में समय लग रहा है' : 'Taking longer than expected'}
+        </h2>
+        <p className="text-sm text-[#526057] dark:text-[#B9C5BD] leading-relaxed">
+          {language === 'hi'
+            ? 'आपके पौधे अभी लोड नहीं हो सके। कृपया अपना नेटवर्क जाँचें और फिर कोशिश करें।'
+            : 'We could not finish loading your garden within 8 seconds. Check your connection and tap Retry.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => {
+            setBootTimedOut(false);
+            if (data.user) {
+              void data.refreshPlants();
+            } else {
+              window.location.reload();
+            }
+          }}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#123524] px-5 py-2.5 text-sm font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] transition-colors"
+        >
+          <span>{language === 'hi' ? 'फिर कोशिश करें' : 'Retry'}</span>
+        </button>
+      </div>
+      <OfflineIndicator />
+    </div>
+  );
+
+  if (bootTimedOut && isTopLevelLoading) {
+    return renderBootTimeoutError();
+  }
+
   if (!data.authReady) {
     return renderLoadingSkeleton();
   }
 
-  if (!data.user) {
+  if (!data.user || data.betaInviteRequired) {
     return (
       <>
         <AuthGate
           user={data.user}
+          betaInviteRequired={data.betaInviteRequired}
+          betaCheckError={data.betaCheckError}
           language={language}
           onChangeLanguage={(l) => void handleLanguageChange(l)}
           theme={theme}
@@ -402,6 +951,9 @@ export default function App() {
             const client = requireSupabaseClient();
             await client.auth.getUser();
           }}
+          onAuthorizeBetaInvite={data.completeOAuthBetaInvite}
+          onRetryBetaStatus={data.retryBetaStatusCheck}
+          onCancelBetaInvite={data.cancelOAuthBetaInvite}
         />
         <OfflineIndicator />
       </>
@@ -412,15 +964,40 @@ export default function App() {
     return renderLoadingSkeleton();
   }
 
-  const desktopNavItems: Array<{ id: NavView; label: string; icon: typeof Home }> = [
-    { id: 'dashboard', label: t('nav.dashboard'), icon: Home },
-    { id: 'plants', label: t('nav.myPlants'), icon: Sprout },
-    { id: 'identify', label: t('nav.identify'), icon: Camera },
-    { id: 'planner', label: language === 'en' ? 'Today & Caretaker' : t('nav.planner'), icon: CalendarCheck2 },
-    { id: 'calendar', label: t('nav.calendar'), icon: Calendar },
-    { id: 'assistant', label: t('nav.assistant'), icon: MessageCircle },
-    { id: 'settings', label: t('nav.settings'), icon: Settings },
+  const primaryNavItems: Array<{
+    id: NavView;
+    matchViews: NavView[];
+    label: string;
+    icon: typeof Sprout;
+  }> = [
+    {
+      id: 'dashboard',
+      matchViews: ['dashboard', 'plants'],
+      label: language === 'hi' ? 'पौधे' : 'Plants',
+      icon: Sprout,
+    },
+    {
+      id: 'calendar',
+      matchViews: ['calendar', 'planner'],
+      label: language === 'hi' ? 'शेड्यूल' : 'Schedule',
+      icon: Calendar,
+    },
+    {
+      id: 'identify',
+      matchViews: ['identify'],
+      label: language === 'hi' ? 'स्कैन' : 'Scan',
+      icon: Camera,
+    },
+    {
+      id: 'settings',
+      matchViews: ['settings'],
+      label: language === 'hi' ? 'सेटिंग्स' : 'Settings',
+      icon: Settings,
+    },
   ];
+
+  const activePrimaryNav =
+    primaryNavItems.find((item) => item.matchViews.includes(activeView)) || primaryNavItems[0];
 
   const selectedPlant = selectedPlantId ? data.plants.find((p) => p.id === selectedPlantId) : undefined;
   const selectedCareProfile = selectedPlant ? data.careProfiles[selectedPlant.id] : undefined;
@@ -445,40 +1022,41 @@ export default function App() {
 
   return (
     <div className="min-h-[100dvh] bg-[#F7F3E8] dark:bg-[#111714] text-[#1D2923] dark:text-[#F3EFE6] flex">
-      {/* Deep Forest Green Sidebar (#123524) */}
+      {/* Deep Forest Green Sidebar (#123524) — 4 Core Tabs */}
       <aside className="hidden lg:flex w-64 shrink-0 flex-col justify-between bg-[#123524] text-[#F7F3E8] p-5 sticky top-0 h-[100dvh] border-e border-[#0D281B]">
         <div className="space-y-6">
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
-            className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9E8B2] rounded-xl"
+            className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9E8B2] rounded-xl min-h-[48px]"
           >
             <div className="w-9 h-9 rounded-xl bg-[#E4EAD9] flex items-center justify-center text-[#123524] shrink-0">
               <Leaf className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="font-display text-lg font-bold tracking-tight block leading-none text-[#F7F3E8]">
                 {t('appName')}
               </span>
-              <span className="text-[11px] text-[#C4DEC9] truncate max-w-[160px] block">
+              <span className="text-[11px] text-[#C4DEC9] truncate max-w-[160px] block mt-0.5">
                 {data.ownerName || data.user.email}
               </span>
             </div>
           </button>
 
-          <nav className="space-y-1">
-            {desktopNavItems.map((item) => {
+          <nav aria-label="Primary Navigation" className="space-y-1.5">
+            {primaryNavItems.map((item) => {
               const Icon = item.icon;
-              const isActive = activeView === item.id;
+              const isActive = item.matchViews.includes(activeView);
               return (
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => handleNavigate(item.id)}
-                  className={`w-full flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors min-h-[42px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9E8B2] ${
+                  className={`w-full flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors min-h-[48px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9E8B2] ${
                     isActive
                       ? 'bg-[#E4EAD9] text-[#123524] font-semibold shadow-xs'
-                      : 'text-[#DFECE1]/85 hover:bg-[#1C4933] hover:text-white'
+                      : 'text-[#DFECE1]/90 hover:bg-[#1C4933] hover:text-white'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
@@ -487,6 +1065,31 @@ export default function App() {
               );
             })}
           </nav>
+
+          <div className="pt-3 border-t border-white/15 space-y-1">
+            <button
+              type="button"
+              onClick={() => handleNavigate('planner')}
+              className={`w-full flex items-center gap-3 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9E8B2] ${
+                activeView === 'planner'
+                  ? 'bg-[#1C4933] text-[#F9E8B2] font-semibold'
+                  : 'text-[#C4DEC9] hover:bg-[#1C4933] hover:text-white'
+              }`}
+            >
+              <CalendarCheck2 className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {language === 'hi' ? 'आज की योजना व केयरटेकर' : 'Today & Caretaker'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setHelperDrawerOpen(true)}
+              className="w-full flex items-center gap-3 rounded-xl px-3.5 py-2 text-xs font-medium text-[#C4DEC9] hover:bg-[#1C4933] hover:text-white transition-colors min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9E8B2]"
+            >
+              <MessageCircle className="w-4 h-4 shrink-0" />
+              <span className="truncate">{language === 'hi' ? 'पौधा सहायक' : 'Plant Helper'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="space-y-2.5 pt-4 border-t border-white/15">
@@ -555,7 +1158,7 @@ export default function App() {
                     selectedPlant.scientificName,
                     language,
                   )
-                : desktopNavItems.find((n) => n.id === activeView)?.label}
+                : activePrimaryNav.label}
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono-tabular text-xs text-[#526057] dark:text-[#9BB39E] whitespace-nowrap">
@@ -564,13 +1167,55 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Level Chip with XP Bar + Streak Flame (opens Progress Sheet) */}
+            <button
+              type="button"
+              data-testid="header-level-chip"
+              onClick={() => setProgressSheetOpen(true)}
+              aria-label={
+                language === 'hi'
+                  ? `लेवल ${game.levelInfo.level} ${game.levelInfo.titleHi} · ${game.levelInfo.totalXp} XP · ${game.streak.currentStreak} दिन स्ट्रिक`
+                  : `Level ${game.levelInfo.level} ${game.levelInfo.titleEn} · ${game.levelInfo.totalXp} XP · ${game.streak.currentStreak} day streak`
+              }
+              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-[#CBD5BC] dark:border-[#2E4438] bg-white dark:bg-[#1A231E] px-2 sm:px-2.5 py-1.5 min-h-[48px] sm:min-h-[40px] hover:bg-[#E4EAD9]/70 dark:hover:bg-[#223028] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+            >
+              <span className="w-6 h-6 rounded-lg bg-[#123524] text-[#F9E8B2] flex items-center justify-center shrink-0">
+                <Award className="w-3.5 h-3.5" aria-hidden="true" />
+              </span>
+              <span className="flex flex-col items-start min-w-0 leading-none">
+                <span className="text-[10px] sm:text-[11px] font-bold text-[#123524] dark:text-[#F3EFE6] whitespace-nowrap font-mono-tabular">
+                  {language === 'hi' ? `Lv.${game.levelInfo.level}` : `Lv.${game.levelInfo.level}`}
+                  <span className="hidden md:inline font-sans font-semibold">
+                    {' '}
+                    · {language === 'hi' ? game.levelInfo.titleHi : game.levelInfo.titleEn}
+                  </span>
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="mt-1 h-1.5 w-10 sm:w-14 rounded-full bg-[#E4EAD9] dark:bg-[#25362D] overflow-hidden"
+                >
+                  <span
+                    className="block h-full rounded-full bg-[#123524] dark:bg-[#98C3A4] transition-[width] duration-300"
+                    style={{ width: `${game.levelInfo.progressPct}%` }}
+                  />
+                </span>
+              </span>
+              <span
+                data-testid="header-streak-flame"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-[#FDF2EE] dark:bg-[#2F1E18] px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#9A3412] dark:text-[#F8B49A] shrink-0"
+              >
+                <Flame className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>{game.streak.currentStreak}</span>
+              </span>
+            </button>
+
             {headerWeatherAlert.active && (
               <button
                 type="button"
                 onClick={() => handleNavigate('planner')}
                 title={headerWeatherAlert.detailSummary}
                 data-testid="top-header-weather-alert"
-                className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold min-h-[36px] transition-colors ${
+                className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold min-h-[40px] transition-colors ${
                   headerWeatherAlert.hasExtremeHeat && !headerWeatherAlert.hasHeavyRain
                     ? 'border-[#C26A4A]/45 bg-[#FDF2EE] dark:bg-[#3A211A] text-[#9A3412] dark:text-[#FCA5A5]'
                     : 'border-[#3B6B82]/45 bg-[#E6F1F5] dark:bg-[#192A33] text-[#1E4B63] dark:text-[#A9D6EC]'
@@ -598,7 +1243,7 @@ export default function App() {
               type="button"
               onClick={() => setVoiceModalOpen(true)}
               aria-label={t('voice.buttonLabel')}
-              className="hidden md:inline-flex items-center gap-1.5 rounded-xl bg-[#E4EAD9] dark:bg-[#223028] border border-[#123524]/20 dark:border-[#9BB39E]/25 px-2.5 py-1.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#d8e2c9] min-h-[36px]"
+              className="hidden md:inline-flex items-center gap-1.5 rounded-xl bg-[#E4EAD9] dark:bg-[#223028] border border-[#123524]/20 dark:border-[#9BB39E]/25 px-2.5 py-1.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#d8e2c9] min-h-[40px]"
             >
               <Mic className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden md:inline">{t('voice.buttonLabel')}</span>
@@ -610,17 +1255,64 @@ export default function App() {
                 void handleThemeChange(theme === 'dark' ? 'light' : theme === 'light' ? 'system' : 'dark')
               }
               aria-label={t('settings.theme')}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 text-xs font-medium min-h-[36px]"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 text-xs font-medium min-h-[40px]"
             >
               <SunMoon className="w-4 h-4" />
               <span className="hidden md:inline">{t(`settings.themes.${theme}`)}</span>
+            </button>
+
+            {/* Header Sound Mute / Unmute Toggle (synced with Settings & localStorage) */}
+            <button
+              type="button"
+              data-testid="header-sound-mute-toggle"
+              data-sound="none"
+              aria-pressed={soundPrefs.muted}
+              aria-label={
+                soundPrefs.muted
+                  ? language === 'hi'
+                    ? 'आवाज़ चालू करें'
+                    : 'Unmute sounds'
+                  : language === 'hi'
+                  ? 'आवाज़ बंद करें'
+                  : 'Mute sounds'
+              }
+              title={
+                soundPrefs.muted
+                  ? language === 'hi'
+                    ? 'आवाज़ बंद है — चालू करने के लिए टैप करें'
+                    : 'Sounds muted — tap to unmute'
+                  : soundPrefs.isQuietHoursNow
+                  ? language === 'hi'
+                    ? 'शांत समय सक्रिय — आवाज़ स्वतः बंद'
+                    : 'Quiet hours active — sounds auto-muted'
+                  : language === 'hi'
+                  ? 'आवाज़ बंद करें'
+                  : 'Mute sounds'
+              }
+              onClick={() => {
+                const nextMuted = soundPrefs.toggleMuted();
+                if (!nextMuted) {
+                  play('tap');
+                }
+              }}
+              className={`inline-flex items-center justify-center rounded-xl border min-h-[48px] min-w-[48px] sm:min-h-[40px] sm:min-w-[40px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
+                soundPrefs.muted
+                  ? 'border-[#DED7C6] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#161E19] text-[#526057] dark:text-[#9BB39E]'
+                  : 'border-[#CBD5BC] dark:border-[#2E4438] bg-[#E4EAD9]/75 dark:bg-[#1E2E25] text-[#123524] dark:text-[#D9E5DC]'
+              }`}
+            >
+              {soundPrefs.muted ? (
+                <VolumeX className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Volume2 className="w-4 h-4" aria-hidden="true" />
+              )}
             </button>
 
             {/* Explicit 2-Language Header Toggle (EN / हिन्दी) */}
             <div
               role="group"
               aria-label={t('settings.language')}
-              className="inline-flex items-center rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-0.5 min-h-[44px] sm:min-h-[36px]"
+              className="inline-flex items-center rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-0.5 min-h-[48px] sm:min-h-[40px]"
             >
               {SUPPORTED_LANGUAGES.map((l) => {
                 const active = language === l.code;
@@ -629,7 +1321,7 @@ export default function App() {
                     key={l.code}
                     type="button"
                     onClick={() => void handleLanguageChange(l.code)}
-                    className={`rounded-lg px-2 sm:px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold transition-colors min-h-[36px] sm:min-h-[30px] whitespace-nowrap ${
+                    className={`rounded-lg px-2 sm:px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold transition-colors min-h-[40px] sm:min-h-[32px] whitespace-nowrap ${
                       active
                         ? 'bg-[#123524] text-[#F7F3E8]'
                         : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
@@ -640,345 +1332,344 @@ export default function App() {
                 );
               })}
             </div>
-
-            <button
-              type="button"
-              onClick={() => handleNavigate('settings')}
-              aria-label={t('nav.settings')}
-              className={`lg:hidden inline-flex items-center justify-center rounded-xl border min-h-[44px] min-w-[44px] transition-colors ${
-                activeView === 'settings'
-                  ? 'border-[#123524] bg-[#123524] text-[#F7F3E8]'
-                  : 'border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6]'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-            </button>
           </div>
         </header>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 px-safe py-4 sm:py-5 lg:py-8 bottom-nav-spacer lg:pb-10 space-y-5 sm:space-y-6">
-          <ApiDebugPanel />
           {data.error && activeView !== 'dashboard' && (
-            <div className="rounded-xl border border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#3A211A] p-4 text-xs text-[#C26A4A]">
-              {sanitizeClientErrorMessage(data.error, 'Something went wrong loading your plants. Please try again.')}
+            <div
+              role="alert"
+              className="rounded-xl border border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#3A211A] p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#C26A4A]"
+            >
+              <span>
+                {sanitizeClientErrorMessage(data.error, 'Something went wrong loading your plants. Please try again.')}
+              </span>
+              <button
+                type="button"
+                onClick={() => void data.refreshPlants()}
+                className="rounded-xl border border-[#C26A4A]/40 bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold text-[#8D381F] dark:text-[#F5B09A] min-h-[40px]"
+              >
+                {language === 'hi' ? 'फिर कोशिश करें' : 'Retry'}
+              </button>
             </div>
           )}
 
           {selectedPlant && selectedCareProfile ? (
-            <PlantProfileView
-              plant={selectedPlant}
-              profile={selectedCareProfile}
-              tasks={data.tasks}
-              healthEntries={data.healthHistory}
+            <TabErrorBoundary
+              tabLabel={language === 'hi' ? 'पौधे का विवरण' : 'Plant Profile'}
               language={language}
-              onBack={() => setSelectedPlantId(null)}
-              onUpdateProfile={async (plantId, plantPatch, profilePatch) => {
-                await data.updateRealPlant(plantId, plantPatch, profilePatch);
-              }}
-              onRefreshResearch={data.refreshPlantResearch}
-              onDeletePlant={async (plantId) => {
-                await data.deleteRealPlant(plantId);
-                setSelectedPlantId(null);
-              }}
-              onAddHealthEntry={data.addHealthHistoryEntry}
-              onToggleHealthResolved={data.toggleHealthResolved}
-              onDeleteHealthEntry={data.deleteHealthHistoryEntry}
-              onCompleteTask={async (task) => {
-                await handleWaterPlantWithStamp(task.plantId, task.plantName);
-              }}
-              onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-              onAutoFillCareGuide={data.autoFillPlantCareGuide}
-            />
+              resetKey={`profile-${selectedPlant.id}`}
+              onRetry={() => void data.refreshPlants()}
+            >
+              <PlantProfileView
+                plant={selectedPlant}
+                profile={selectedCareProfile}
+                tasks={data.tasks}
+                healthEntries={data.healthHistory}
+                language={language}
+                onBack={() => setSelectedPlantId(null)}
+                onUpdateProfile={async (plantId, plantPatch, profilePatch) => {
+                  await data.updateRealPlant(plantId, plantPatch, profilePatch);
+                }}
+                onRefreshResearch={data.refreshPlantResearch}
+                onDeletePlant={async (plantId) => {
+                  await data.deleteRealPlant(plantId);
+                  setSelectedPlantId(null);
+                }}
+                onAddHealthEntry={data.addHealthHistoryEntry}
+                onToggleHealthResolved={handleToggleHealthResolvedWithReward}
+                onDeleteHealthEntry={data.deleteHealthHistoryEntry}
+                onCompleteTask={handleCompleteCareTask}
+                onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                onAutoFillCareGuide={data.autoFillPlantCareGuide}
+              />
+            </TabErrorBoundary>
           ) : (
             <>
               {activeView === 'dashboard' && (
-                <DashboardView
+                <TabErrorBoundary
+                  tabLabel={language === 'hi' ? 'पौधे' : 'Plants'}
                   language={language}
-                  plants={data.plants}
-                  plantRows={data.plantRows}
-                  dueTodayPlants={data.dueTodayPlants}
-                  profileRow={data.profileRow}
-                  ownerName={data.ownerName}
-                  showOwnerNamePrompt={!data.ownerNamePromptDismissed}
-                  careProfiles={data.careProfiles}
-                  healthHistory={data.healthHistory}
-                  tasks={data.tasks}
-                  schedule={data.schedule}
-                  todayStr={data.todayYYYYMMDD}
-                  careCard={careCard}
-                  recentCoinBurst={recentCoinBurst}
-                  weatherCache={data.weatherCache}
-                  weatherBusy={data.weatherBusy}
-                  weatherError={data.weatherError}
-                  weatherAdjustments={data.weatherAdjustments}
-                  homeCity={data.profile?.homeCity || ''}
-                  catalogCount={data.catalogItems.length}
-                  dataError={data.error}
-                  onRetryLoad={data.refreshPlants}
-                  onRefreshWeather={data.refreshWeather}
-                  onChangeLanguage={(lang) => void handleLanguageChange(lang)}
-                  onSaveOwnerName={data.saveOwnerName}
-                  onDismissOwnerNamePrompt={data.dismissOwnerNamePrompt}
-                  onOpenVoiceHelper={() => setVoiceModalOpen(true)}
-                  onOpenPlantHelperDrawer={() => setHelperDrawerOpen(true)}
-                  onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-                  onOpenCatalog={handleOpenCatalog}
-                  onNavigate={handleNavigate}
-                  onOpenPlant={handleOpenPlant}
-                  onCompleteTask={async (task) => {
-                    await handleWaterPlantWithStamp(task.plantId, task.plantName);
-                  }}
-                  onWaterPlantWithStamp={handleWaterPlantWithStamp}
-                  onReassignRoom={data.reassignPlantRoom}
-                  onSaveCaretaker={data.saveCaretakerDetails}
-                  onRemoveCaretaker={data.removeCaretakerDetails}
-                />
+                  resetKey="dashboard"
+                  onRetry={() => void data.refreshPlants()}
+                >
+                  <DashboardView
+                    language={language}
+                    plants={data.plants}
+                    plantRows={data.plantRows}
+                    dueTodayPlants={data.dueTodayPlants}
+                    profileRow={data.profileRow}
+                    ownerName={data.ownerName}
+                    showOwnerNamePrompt={!data.ownerNamePromptDismissed}
+                    careProfiles={data.careProfiles}
+                    careLogs={data.careLogs}
+                    healthHistory={data.healthHistory}
+                    tasks={data.tasks}
+                    schedule={data.schedule}
+                    todayStr={data.todayYYYYMMDD}
+                    careCard={careCard}
+                    recentCoinBurst={recentCoinBurst}
+                    goalStampsCurrent={game.goalStampsCurrent}
+                    completedAlbums={game.completedAlbums}
+                    coins={game.coins}
+                    streak={game.streak}
+                    speciesStamps={game.speciesStamps}
+                    badges={game.badges}
+                    weeklyRecap={game.weeklyRecap}
+                    stampFrame={game.equippedFrame}
+                    weatherCache={data.weatherCache}
+                    weatherBusy={data.weatherBusy}
+                    weatherError={data.weatherError}
+                    weatherAdjustments={data.weatherAdjustments}
+                    homeCity={data.profile?.homeCity || ''}
+                    catalogCount={data.catalogItems.length}
+                    dataError={data.error}
+                    onRetryLoad={data.refreshPlants}
+                    onRefreshWeather={data.refreshWeather}
+                    onChangeLanguage={(lang) => void handleLanguageChange(lang)}
+                    onSaveOwnerName={data.saveOwnerName}
+                    onDismissOwnerNamePrompt={data.dismissOwnerNamePrompt}
+                    onOpenVoiceHelper={() => setVoiceModalOpen(true)}
+                    onOpenPlantHelperDrawer={() => setHelperDrawerOpen(true)}
+                    onOpenProgressSheet={() => setProgressSheetOpen(true)}
+                    onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                    onOpenCatalog={handleOpenCatalog}
+                    onNavigate={handleNavigate}
+                    onOpenPlant={handleOpenPlant}
+                    onCompleteTask={handleCompleteCareTask}
+                    onWaterPlantWithStamp={handleWaterPlantWithStamp}
+                    onReassignRoom={data.reassignPlantRoom}
+                    onSaveCaretaker={data.saveCaretakerDetails}
+                    onRemoveCaretaker={data.removeCaretakerDetails}
+                    onCaretakerUpdateSent={game.recordCaretakerUpdateSent}
+                  />
+                </TabErrorBoundary>
               )}
 
               {activeView === 'plants' && (
-                <PlantsCollectionView
+                <TabErrorBoundary
+                  tabLabel={language === 'hi' ? 'मेरे पौधे' : 'Plants'}
                   language={language}
-                  plants={data.plants}
-                  plantRows={data.plantRows}
-                  careProfiles={data.careProfiles}
-                  tasks={data.tasks}
-                  healthHistory={data.healthHistory}
-                  todayStr={data.todayYYYYMMDD}
-                  catalogOpen={catalogOpen}
-                  onOpenCatalog={() => setCatalogOpen(true)}
-                  onCloseCatalog={() => setCatalogOpen(false)}
-                  catalogItems={data.catalogItems}
-                  liveSearchBusy={data.liveSearchBusy}
-                  liveSearchError={data.liveSearchError}
-                  onClearSearchError={() => data.setLiveSearchError(null)}
-                  onSearchCatalog={data.searchAndCachePlantCatalog}
-                  onAddMultiplePlants={data.addMultiplePlantsFromCatalog}
-                  onSelectPlant={handleOpenPlant}
-                  onNavigateIdentify={() => handleNavigate('identify')}
-                  onAddRealPlant={data.addRealPlant}
-                  onMarkPlantDone={handleWaterPlantWithStamp}
-                  onReassignRoom={data.reassignPlantRoom}
-                  onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-                  onAutoFillCareGuide={data.autoFillPlantCareGuide}
-                />
+                  resetKey="plants"
+                  onRetry={() => void data.refreshPlants()}
+                >
+                  <PlantsCollectionView
+                    language={language}
+                    plants={data.plants}
+                    plantRows={data.plantRows}
+                    careProfiles={data.careProfiles}
+                    tasks={data.tasks}
+                    careLogs={data.careLogs}
+                    healthHistory={data.healthHistory}
+                    todayStr={data.todayYYYYMMDD}
+                    stampFrame={game.equippedFrame}
+                    catalogOpen={catalogOpen}
+                    onOpenCatalog={() => setCatalogOpen(true)}
+                    onCloseCatalog={() => setCatalogOpen(false)}
+                    catalogItems={data.catalogItems}
+                    liveSearchBusy={data.liveSearchBusy}
+                    liveSearchError={data.liveSearchError}
+                    onClearSearchError={() => data.setLiveSearchError(null)}
+                    onSearchCatalog={data.searchAndCachePlantCatalog}
+                    onAddMultiplePlants={handleAddMultiplePlantsWithReward}
+                    onSelectPlant={handleOpenPlant}
+                    onNavigateIdentify={() => handleNavigate('identify')}
+                    onAddRealPlant={handleAddPlantWithReward}
+                    onMarkPlantDone={handleWaterPlantWithStamp}
+                    onReassignRoom={data.reassignPlantRoom}
+                    onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                    onAutoFillCareGuide={data.autoFillPlantCareGuide}
+                  />
+                </TabErrorBoundary>
               )}
 
               {activeView === 'identify' && (
-                <IdentifyPlantView
+                <TabErrorBoundary
+                  tabLabel={language === 'hi' ? 'स्कैन' : 'Scan'}
                   language={language}
-                  plants={data.plants}
-                  schedule={data.schedule}
-                  plantScans={data.plantScans}
-                  onAddIdentifiedPlant={data.addIdentifiedPlantFromCamera}
-                  onSaveScanRecord={data.savePlantScanRecord}
-                  onApplyTreatmentPlan={data.applyDiagnosisTreatmentPlan}
-                  onReportWrongScan={data.reportWrongScanResult}
-                  onSearchCatalog={data.searchAndCachePlantCatalog}
-                  onAutoFillCareGuide={data.autoFillPlantCareGuide}
-                  onDoneNavigate={(plantId) => {
-                    if (plantId) handleOpenPlant(plantId);
-                    else handleNavigate('plants');
-                  }}
-                  onOpenPlanner={() => handleNavigate('planner')}
-                />
+                  resetKey="identify"
+                  onRetry={() => void data.refreshPlants()}
+                >
+                  <IdentifyPlantView
+                    language={language}
+                    plants={data.plants}
+                    schedule={data.schedule}
+                    plantScans={data.plantScans}
+                    onAddIdentifiedPlant={handleAddIdentifiedPlantWithReward}
+                    onSaveScanRecord={handleSaveScanRecordWithReward}
+                    onApplyTreatmentPlan={handleApplyTreatmentPlanWithReward}
+                    onReportWrongScan={data.reportWrongScanResult}
+                    onSearchCatalog={data.searchAndCachePlantCatalog}
+                    onAutoFillCareGuide={data.autoFillPlantCareGuide}
+                    onDoneNavigate={(plantId) => {
+                      if (plantId) handleOpenPlant(plantId);
+                      else handleNavigate('plants');
+                    }}
+                    onOpenPlanner={() => handleNavigate('planner')}
+                  />
+                </TabErrorBoundary>
               )}
 
               {activeView === 'planner' && (
-                <div className="space-y-6">
-                  <EmergencyCaretakerPanel
-                    profileRow={data.profileRow}
-                    ownerName={data.ownerName}
-                    dueTodayPlants={data.dueTodayPlants}
-                    today={data.todayYYYYMMDD}
-                    onSaveCaretaker={data.saveCaretakerDetails}
-                    onRemoveCaretaker={data.removeCaretakerDetails}
-                  />
-                  <DailyPlannerView
-                    language={language}
-                    tasks={data.tasks}
-                    plants={data.plants}
-                    schedule={data.schedule}
-                    weatherCache={data.weatherCache}
-                    weatherAdjustments={data.weatherAdjustments}
-                    replanBusy={data.replanBusy}
-                    scheduleBanner={plannerBanner}
-                    offlineSyncState={data.offlineSyncState}
-                    onDismissBanner={() => setPlannerBanner(null)}
-                    onReplan14Days={handleReplan14Days}
-                    onSaveRoutine={data.saveRoutine}
-                    onOpenCalendar={() => handleNavigate('calendar')}
-                    onCompleteTask={async (task) => {
-                      await handleWaterPlantWithStamp(task.plantId, task.plantName);
-                    }}
-                    onSkipTask={handleSkipTaskWithUndo}
-                    onRescheduleTask={handleRescheduleWithUndo}
-                    onKeepOriginalSchedule={handleKeepOriginalScheduleWithUndo}
-                    onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-                    onViewPlant={handleOpenPlant}
-                  />
-                </div>
+                <TabErrorBoundary
+                  tabLabel={language === 'hi' ? 'आज की योजना' : 'Today & Caretaker'}
+                  language={language}
+                  resetKey="planner"
+                  onRetry={() => void data.refreshPlants()}
+                >
+                  <div className="space-y-6">
+                    <EmergencyCaretakerPanel
+                      profileRow={data.profileRow}
+                      ownerName={data.ownerName}
+                      dueTodayPlants={data.dueTodayPlants}
+                      today={data.todayYYYYMMDD}
+                      onSaveCaretaker={data.saveCaretakerDetails}
+                      onRemoveCaretaker={data.removeCaretakerDetails}
+                      onCaretakerUpdateSent={game.recordCaretakerUpdateSent}
+                    />
+                    <DailyPlannerView
+                      language={language}
+                      tasks={data.tasks}
+                      plants={data.plants}
+                      schedule={data.schedule}
+                      weatherCache={data.weatherCache}
+                      weatherAdjustments={data.weatherAdjustments}
+                      replanBusy={data.replanBusy}
+                      scheduleBanner={plannerBanner}
+                      offlineSyncState={data.offlineSyncState}
+                      onDismissBanner={() => setPlannerBanner(null)}
+                      onReplan14Days={handleReplan14Days}
+                      onSaveRoutine={data.saveRoutine}
+                      onOpenCalendar={() => handleNavigate('calendar')}
+                      onCompleteTask={handleCompleteCareTask}
+                      onSkipTask={handleSkipTaskWithUndo}
+                      onRescheduleTask={handleRescheduleWithUndo}
+                      onKeepOriginalSchedule={handleKeepOriginalScheduleWithUndo}
+                      onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                      onViewPlant={handleOpenPlant}
+                    />
+                  </div>
+                </TabErrorBoundary>
               )}
 
               {activeView === 'calendar' && (
-                <CalendarView
+                <TabErrorBoundary
+                  tabLabel={language === 'hi' ? 'शेड्यूल' : 'Schedule'}
                   language={language}
-                  tasks={data.calendarTasks}
-                  plants={data.plants}
-                  careLogs={data.careLogs}
-                  schedule={data.schedule}
-                  weatherCache={data.weatherCache}
-                  replanBusy={data.replanBusy}
-                  onReplan14Days={handleReplan14Days}
-                  onCompleteTask={handleCompleteCareTask}
-                  onSnoozeTask={handleRescheduleWithUndo}
-                  onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
-                  onViewPlant={handleOpenPlant}
-                />
+                  resetKey="calendar"
+                  onRetry={() => void data.refreshPlants()}
+                >
+                  <CalendarView
+                    language={language}
+                    tasks={data.calendarTasks}
+                    plants={data.plants}
+                    careLogs={data.careLogs}
+                    schedule={data.schedule}
+                    weatherCache={data.weatherCache}
+                    replanBusy={data.replanBusy}
+                    onReplan14Days={handleReplan14Days}
+                    onCompleteTask={handleCompleteCareTask}
+                    onSnoozeTask={handleRescheduleWithUndo}
+                    onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
+                    onViewPlant={handleOpenPlant}
+                  />
+                </TabErrorBoundary>
               )}
 
               {activeView === 'assistant' && (
-                <PlantAssistantView
+                <TabErrorBoundary
+                  tabLabel={language === 'hi' ? 'पौधा सहायक' : 'Plant Helper'}
                   language={language}
-                  plants={data.plants}
-                  careProfiles={data.careProfiles}
-                  tasks={data.tasks}
-                  healthHistory={data.healthHistory}
-                  plantScans={data.plantScans}
-                  onNavigateVoiceIntent={(target) => handleNavigate(target)}
-                />
+                  resetKey="assistant"
+                  onRetry={() => void data.refreshPlants()}
+                >
+                  <PlantAssistantView
+                    language={language}
+                    plants={data.plants}
+                    careProfiles={data.careProfiles}
+                    tasks={data.tasks}
+                    healthHistory={data.healthHistory}
+                    plantScans={data.plantScans}
+                    onNavigateVoiceIntent={(target) => handleNavigate(target)}
+                  />
+                </TabErrorBoundary>
               )}
 
               {activeView === 'settings' && (
-                <SettingsSecurityView
-                  user={data.user}
-                  profile={data.profile}
-                  profileRow={data.profileRow}
-                  ownerName={data.ownerName}
-                  dueTodayPlants={data.dueTodayPlants}
-                  todayStr={data.todayYYYYMMDD}
+                <TabErrorBoundary
+                  tabLabel={language === 'hi' ? 'सेटिंग्स' : 'Settings'}
                   language={language}
-                  theme={theme}
-                  schedule={data.schedule}
-                  onSaveOwnerName={data.saveOwnerName}
-                  onChangeLanguage={handleLanguageChange}
-                  onChangeTheme={handleThemeChange}
-                  onSaveRoutine={data.saveRoutine}
-                  onSaveCaretaker={data.saveCaretakerDetails}
-                  onRemoveCaretaker={data.removeCaretakerDetails}
-                  onExportData={data.exportPersonalData}
-                  onDeleteAccount={data.deleteMyAccount}
-                  onSignOut={data.signOut}
-                  onSignOutAll={data.signOutAll}
-                />
+                  resetKey="settings"
+                  onRetry={() => void data.refreshPlants()}
+                >
+                  <SettingsSecurityView
+                    user={data.user}
+                    profile={data.profile}
+                    profileRow={data.profileRow}
+                    ownerName={data.ownerName}
+                    dueTodayPlants={data.dueTodayPlants}
+                    todayStr={data.todayYYYYMMDD}
+                    language={language}
+                    theme={theme}
+                    schedule={data.schedule}
+                    onSaveOwnerName={data.saveOwnerName}
+                    onChangeLanguage={handleLanguageChange}
+                    onChangeTheme={handleThemeChange}
+                    onSaveRoutine={data.saveRoutine}
+                    onSaveCaretaker={data.saveCaretakerDetails}
+                    onRemoveCaretaker={data.removeCaretakerDetails}
+                    onExportData={data.exportPersonalData}
+                    onDeleteAccount={data.deleteMyAccount}
+                    onSignOut={data.signOut}
+                    onSignOutAll={data.signOutAll}
+                  />
+                </TabErrorBoundary>
               )}
             </>
           )}
         </main>
       </div>
 
-      {/* Fixed Mobile Bottom Navigation (Home, Catalog, Scan, Today, Helper) */}
+      {/* Fixed Mobile Bottom Navigation — 4 Core Tabs: Plants, Schedule, Scan, Settings */}
       <nav
         aria-label="Mobile Navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 pb-safe px-safe border-t border-[#DED7C6] dark:border-[#2A3830] bg-white/95 dark:bg-[#1A231E]/95 backdrop-blur-md grid grid-cols-5 items-center px-1"
+        data-testid="mobile-bottom-nav"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 pb-safe px-safe border-t border-[#DED7C6] dark:border-[#2A3830] bg-white/95 dark:bg-[#1A231E]/95 backdrop-blur-md grid grid-cols-4 items-center px-1.5"
       >
-        <button
-          type="button"
-          onClick={() => {
-            setHelperDrawerOpen(false);
-            handleNavigate('dashboard');
-          }}
-          className={`relative flex flex-col items-center justify-center min-h-[52px] gap-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl ${
-            activeView === 'dashboard' && !helperDrawerOpen
-              ? 'text-[#123524] dark:text-[#A9CBB2] font-semibold'
-              : 'text-[#526057] dark:text-[#B9C5BD]'
-          }`}
-        >
-          {activeView === 'dashboard' && !helperDrawerOpen && (
-            <span aria-hidden="true" className="absolute top-0.5 w-6 h-0.5 rounded-full bg-[#123524] dark:bg-[#A9CBB2]" />
-          )}
-          <Home className="w-5 h-5" />
-          <span className="truncate max-w-full whitespace-nowrap">
-            {language === 'hi' ? 'होम' : 'Home'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setHelperDrawerOpen(false);
-            handleOpenCatalog();
-          }}
-          className={`relative flex flex-col items-center justify-center min-h-[52px] gap-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl ${
-            activeView === 'plants' && !helperDrawerOpen
-              ? 'text-[#123524] dark:text-[#A9CBB2] font-semibold'
-              : 'text-[#526057] dark:text-[#B9C5BD]'
-          }`}
-        >
-          {activeView === 'plants' && !helperDrawerOpen && (
-            <span aria-hidden="true" className="absolute top-0.5 w-6 h-0.5 rounded-full bg-[#123524] dark:bg-[#A9CBB2]" />
-          )}
-          <BookOpen className="w-5 h-5" />
-          <span className="truncate max-w-full whitespace-nowrap">
-            {language === 'hi' ? 'कैटलॉग' : 'Catalog'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setHelperDrawerOpen(false);
-            handleNavigate('identify');
-          }}
-          className={`relative flex flex-col items-center justify-center min-h-[46px] my-1 mx-1 rounded-xl gap-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
-            activeView === 'identify' && !helperDrawerOpen
-              ? 'bg-[#123524] text-[#F7F3E8] font-semibold shadow-xs'
-              : 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#D9E5DC] font-semibold'
-          }`}
-        >
-          <Camera className="w-5 h-5" />
-          <span className="truncate max-w-full whitespace-nowrap">
-            {language === 'hi' ? 'स्कैन' : 'Scan'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setHelperDrawerOpen(false);
-            handleNavigate('planner');
-          }}
-          className={`relative flex flex-col items-center justify-center min-h-[52px] gap-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl ${
-            activeView === 'planner' && !helperDrawerOpen
-              ? 'text-[#123524] dark:text-[#A9CBB2] font-semibold'
-              : 'text-[#526057] dark:text-[#B9C5BD]'
-          }`}
-        >
-          {activeView === 'planner' && !helperDrawerOpen && (
-            <span aria-hidden="true" className="absolute top-0.5 w-6 h-0.5 rounded-full bg-[#123524] dark:bg-[#A9CBB2]" />
-          )}
-          <CalendarCheck2 className="w-5 h-5" />
-          <span className="truncate max-w-full whitespace-nowrap">
-            {language === 'hi' ? 'आज' : 'Today'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setHelperDrawerOpen(true)}
-          className={`relative flex flex-col items-center justify-center min-h-[52px] gap-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl ${
-            helperDrawerOpen || activeView === 'assistant'
-              ? 'text-[#123524] dark:text-[#A9CBB2] font-semibold'
-              : 'text-[#526057] dark:text-[#B9C5BD]'
-          }`}
-        >
-          {(helperDrawerOpen || activeView === 'assistant') && (
-            <span aria-hidden="true" className="absolute top-0.5 w-6 h-0.5 rounded-full bg-[#123524] dark:bg-[#A9CBB2]" />
-          )}
-          <MessageCircle className="w-5 h-5" />
-          <span className="truncate max-w-full whitespace-nowrap">
-            {language === 'hi' ? 'सहायक' : 'Helper'}
-          </span>
-        </button>
+        {primaryNavItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = item.matchViews.includes(activeView) && !helperDrawerOpen;
+          const isScan = item.id === 'identify';
+          return (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={isActive ? 'page' : undefined}
+              onClick={() => {
+                setHelperDrawerOpen(false);
+                handleNavigate(item.id);
+              }}
+              className={`relative flex flex-col items-center justify-center min-h-[54px] gap-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl transition-colors ${
+                isScan
+                  ? isActive
+                    ? 'bg-[#123524] text-[#F7F3E8] font-semibold my-1 mx-1 shadow-xs'
+                    : 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#D9E5DC] font-semibold my-1 mx-1'
+                  : isActive
+                  ? 'text-[#123524] dark:text-[#A9CBB2] font-semibold'
+                  : 'text-[#526057] dark:text-[#B9C5BD]'
+              }`}
+            >
+              {!isScan && isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0.5 w-7 h-0.5 rounded-full bg-[#123524] dark:bg-[#A9CBB2]"
+                />
+              )}
+              <Icon className="w-5 h-5 shrink-0" />
+              <span className="truncate max-w-full whitespace-nowrap">{item.label}</span>
+            </button>
+          );
+        })}
       </nav>
 
       <VoiceAssistantModal
@@ -1003,6 +1694,39 @@ export default function App() {
         plantScans={data.plantScans}
         onNavigateVoiceIntent={(target) => handleNavigate(target)}
       />
+
+      <GameProgressSheet
+        open={progressSheetOpen}
+        onClose={() => setProgressSheetOpen(false)}
+        language={language}
+        levelInfo={game.levelInfo}
+        coins={game.coins}
+        streak={game.streak}
+        badges={game.badges}
+        weeklyRecap={game.weeklyRecap}
+        unlockedCosmetics={game.state.unlockedCosmetics}
+        equippedTheme={game.equippedTheme}
+        equippedFrame={game.equippedFrame}
+        equippedSoundPack={game.equippedSoundPack}
+        onToggleVacationMode={game.toggleVacationMode}
+        onSelectOrUnlockCosmetic={game.selectOrUnlockCosmetic}
+      />
+
+      <LevelUpModal
+        level={levelUpModalLevel}
+        language={language}
+        onClose={() => setLevelUpModalLevel(null)}
+      />
+
+      {victoryConfettiActive && (
+        <Suspense fallback={null}>
+          <VictoryConfetti
+            active={victoryConfettiActive}
+            language={language}
+            onComplete={() => setVictoryConfettiActive(false)}
+          />
+        </Suspense>
+      )}
 
       <WaterUndoToast
         toast={waterToast}

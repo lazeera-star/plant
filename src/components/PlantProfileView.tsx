@@ -1086,6 +1086,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
                     {task.status !== 'completed' && (
                       <button
                         type="button"
+                        data-sound="none"
                         onClick={() => void onCompleteTask(task)}
                         className="inline-flex items-center gap-1 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-3 py-1.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC]"
                       >

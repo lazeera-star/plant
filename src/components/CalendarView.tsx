@@ -429,9 +429,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           {group.pendingCount > 1 && (
             <button
               type="button"
+              data-sound="none"
               disabled={Boolean(busyTaskId)}
               onClick={() => void handleMarkAllInGroupDone(group)}
-              className="shrink-0 rounded-xl bg-[#123524] px-2.5 py-1.5 text-[11px] font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[36px] disabled:opacity-60"
+              className="shrink-0 rounded-xl bg-[#123524] px-3 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] disabled:opacity-60"
             >
               {isGroupBusy
                 ? t('common.loading')
@@ -523,9 +524,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
+                        data-sound="none"
                         disabled={Boolean(busyTaskId)}
                         onClick={() => void handleMarkDone(task)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1F4E3D] px-3 py-2 text-xs font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[44px] sm:min-h-[38px] disabled:opacity-60"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#123524] px-3 py-2 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] disabled:opacity-60"
                       >
                         {isWaterTask ? (
                           <Droplets className="w-3.5 h-3.5 shrink-0" />
@@ -541,7 +543,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           disabled={Boolean(busyTaskId)}
                           onClick={() => setSnoozeOpenTaskId((curr) => (curr === task.id ? null : task.id))}
                           aria-expanded={snoozeOpen}
-                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#F3EFE6] dark:hover:bg-[#223028] min-h-[44px] sm:min-h-[38px] disabled:opacity-60"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3 py-2 text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#E4EAD9] dark:hover:bg-[#223028] min-h-[48px] disabled:opacity-60"
                         >
                           <Timer className="w-3.5 h-3.5 shrink-0" />
                           <span>{t('planner.snooze')}</span>
@@ -565,7 +567,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                                   label: presetLabel,
                                 })
                               }
-                              className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#111714] px-2.5 py-1.5 text-[11px] font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#EBF0EA] dark:hover:bg-[#223028] min-h-[36px]"
+                              className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#111714] px-3 py-2 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#EBF0EA] dark:hover:bg-[#223028] min-h-[48px]"
                             >
                               {presetLabel}
                             </button>
@@ -610,7 +612,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 key={m}
                 type="button"
                 onClick={() => setMode(m)}
-                className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors min-h-[38px] ${
+                className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors min-h-[48px] ${
                   mode === m
                     ? 'bg-white dark:bg-[#223028] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                     : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -626,7 +628,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               type="button"
               disabled={replanBusy}
               onClick={() => void onReplan14Days()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#9BB39E] min-h-[44px]"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#9BB39E] min-h-[48px]"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${replanBusy ? 'animate-spin' : ''}`} />
               <span>{replanBusy ? (isHi ? 'योजना...' : 'Planning...') : isHi ? '14 दिन री-प्लान' : 'Re-plan 14d'}</span>
@@ -649,7 +651,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 type="button"
                 onClick={() => handleStep(-1)}
                 aria-label={isHi ? 'पिछला' : 'Previous'}
-                className="p-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] min-h-[44px] min-w-[44px] flex items-center justify-center text-[#1D2923] dark:text-[#F3EFE6] shrink-0"
+                className="p-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] min-h-[48px] min-w-[48px] flex items-center justify-center text-[#1D2923] dark:text-[#F3EFE6] shrink-0"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -663,7 +665,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 type="button"
                 onClick={() => handleStep(1)}
                 aria-label={isHi ? 'अगला' : 'Next'}
-                className="p-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] min-h-[44px] min-w-[44px] flex items-center justify-center text-[#1D2923] dark:text-[#F3EFE6] shrink-0"
+                className="p-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] min-h-[48px] min-w-[48px] flex items-center justify-center text-[#1D2923] dark:text-[#F3EFE6] shrink-0"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -673,7 +675,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <button
                 type="button"
                 onClick={handleJumpToday}
-                className="rounded-xl border border-[#1F4E3D]/30 bg-[#EBF0EA]/70 dark:bg-[#223028] px-3 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
+                className="rounded-xl border border-[#1F4E3D]/30 bg-[#EBF0EA]/70 dark:bg-[#223028] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[48px]"
               >
                 {isHi ? 'आज' : 'Today'}
               </button>
@@ -684,7 +686,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   aria-label={isHi ? 'पौधे के अनुसार फ़िल्टर करें' : 'Filter by plant'}
                   value={plantFilterId}
                   onChange={(e) => setPlantFilterId(e.target.value)}
-                  className="rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] pl-8 pr-3 py-2 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] min-h-[44px] max-w-full sm:max-w-[180px]"
+                  className="rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] pl-8 pr-3 py-2 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] min-h-[48px] max-w-full sm:max-w-[180px]"
                 >
                   <option value="all">{isHi ? 'सभी पौधे' : 'All plants'}</option>
                   {plantOptions.map((opt) => (
@@ -708,7 +710,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               type="button"
               aria-pressed={typeFilter === 'all'}
               onClick={() => setTypeFilter('all')}
-              className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors min-h-[38px] ${
+              className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors min-h-[48px] ${
                 typeFilter === 'all'
                   ? 'border-[#123524] bg-[#123524] text-[#F7F3E8] dark:border-[#A9CBB2] dark:bg-[#A9CBB2] dark:text-[#111714]'
                   : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#2B4334] dark:text-[#C5D5CA]'
@@ -728,7 +730,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   data-testid={`calendar-filter-${cat}`}
                   aria-pressed={active}
                   onClick={() => setTypeFilter((curr) => (curr === cat ? 'all' : cat))}
-                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors min-h-[38px] ${
+                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors min-h-[48px] ${
                     active
                       ? v.activeFilterClass
                       : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#2B4334] dark:text-[#C5D5CA] hover:bg-[#E4EAD9]/60 dark:hover:bg-[#223028]'
@@ -812,7 +814,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           setActiveYearMonth(getYearMonthFromDate(cell.date));
                         }
                       }}
-                      className={`min-h-[44px] rounded-xl border py-1.5 px-1 sm:py-2 sm:px-2 text-left flex flex-col justify-between gap-1.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
+                      className={`min-h-[48px] rounded-xl border py-1.5 px-1 sm:py-2 sm:px-2 text-left flex flex-col justify-between gap-1.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
                         isToday
                           ? 'bg-[#E4EAD9] dark:bg-[#1E3529]'
                           : cell.inCurrentMonth
@@ -902,7 +904,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       type="button"
                       onClick={() => setSelectedDate(d)}
                       aria-pressed={isSelected}
-                      className={`min-h-[44px] rounded-xl border py-1.5 px-1 sm:p-2 text-center flex flex-col items-center justify-between gap-1 transition-all ${
+                      className={`min-h-[48px] rounded-xl border py-1.5 px-1 sm:p-2 text-center flex flex-col items-center justify-between gap-1 transition-all ${
                         isToday
                           ? 'bg-[#E4EAD9] dark:bg-[#1E3529]'
                           : 'bg-[#FAF8F3] dark:bg-[#111714]'
@@ -1069,7 +1071,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       key={`upnext-${group.key}`}
                       type="button"
                       onClick={() => handleJumpToDate(group.scheduledDate)}
-                      className="w-full text-left rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] hover:border-[#1F4E3D]/55 px-3 py-2.5 flex items-start justify-between gap-2.5 transition-colors min-h-[44px]"
+                      className="w-full text-left rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] hover:border-[#1F4E3D]/55 px-3 py-2.5 flex items-start justify-between gap-2.5 transition-colors min-h-[48px]"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">

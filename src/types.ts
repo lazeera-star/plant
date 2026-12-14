@@ -148,6 +148,7 @@ export interface PlantCareGuide {
   scientificName: string;
   family?: string;
   origin?: string;
+  careSummary?: string;
   botanicalTheoryNote: string;
   plantCategory: 'fruits' | 'vegetables' | 'flowers' | 'indoor_foliage' | 'herbs' | 'succulents_cacti';
   indoorOutdoor: 'indoor' | 'outdoor' | 'both';
@@ -177,9 +178,15 @@ export interface PlantCareGuide {
   temperatureRange: string;
   pestInspectionDays: number;
   petSafe: boolean;
+  petSafety?: {
+    safe: boolean;
+    summary: string;
+    warnings: string[];
+  };
   toxicityWarnings: string[];
   beginnerTips: string[];
-  dataSourceTier: 'supabase_cache' | 'grounded_research' | 'general_knowledge' | 'estimated_defaults';
+  estimated?: boolean;
+  dataSourceTier: 'supabase_cache' | 'plant_catalog' | 'grounded_research' | 'general_knowledge' | 'estimated_defaults';
   sourceBadge: string;
   sources: CatalogSourceLink[];
   language: SupportedLanguage;

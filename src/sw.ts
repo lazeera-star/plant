@@ -1,8 +1,8 @@
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
-import { cleanupOutdatedCaches, precacheAndRoute } from 'workbox-precaching';
+import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
-import { CacheFirst } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst } from 'workbox-strategies';
 import { applyLocalTaskActionToDexie, getOfflineDb } from './lib/offlineDb.ts';
 import { findDueLocalReminders } from './lib/localReminders.ts';
 import { isLocalTimeQuietHours } from './lib/offlineSync.ts';
@@ -80,6 +80,38 @@ declare global {
 
 const sw = globalThis as unknown as SWGlobal;
 
+const ACTIVE_RUNTIME_CACHES = new Set([
+  'plantify-pages-cache-v2',
+  'plantify-fonts-cache',
+  'plantify-wikimedia-images-cache',
+]);
+
+// Always prefer fresh HTML on navigation so updated builds never serve stale
+// index.html referencing removed chunks; fall back to precached shell offline.
+const navigationStrategy = new NetworkFirst({
+  cacheName: 'plantify-pages-cache-v2',
+  networkTimeoutSeconds: 4,
+  plugins: [
+    new CacheableResponsePlugin({ statuses: [200] }),
+    new ExpirationPlugin({ maxEntries: 8, maxAgeSeconds: 60 * 60 * 24 * 7 }),
+  ],
+});
+
+registerRoute(
+  ({ request, url }) => request.mode === 'navigate' && !url.pathname.startsWith('/api/'),
+  async (options) => {
+    try {
+      const response = await navigationStrategy.handle(options);
+      if (response) return response;
+    } catch {
+      // Fall back to precached index.html below when offline
+    }
+    const precached = (await matchPrecache('/index.html')) || (await matchPrecache('index.html'));
+    if (precached) return precached;
+    return fetch(options.request);
+  },
+);
+
 // Precache bundled app shell assets from VitePWA injectManifest
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
@@ -112,7 +144,19 @@ sw.addEventListener('install', () => {
 });
 
 sw.addEventListener('activate', (event: { waitUntil: (p: Promise<unknown>) => void }) => {
-  event.waitUntil(sw.clients.claim());
+  event.waitUntil(
+    (async () => {
+      if (typeof caches !== 'undefined') {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((key) => !key.startsWith('workbox-precache') && !ACTIVE_RUNTIME_CACHES.has(key))
+            .map((key) => caches.delete(key)),
+        );
+      }
+      await sw.clients.claim();
+    })(),
+  );
 });
 
 function broadcastToClients(message: Record<string, unknown>) {

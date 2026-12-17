@@ -7,8 +7,53 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import i18n from './i18n';
 import './index.css';
 
+const CHUNK_RELOAD_GUARD_KEY = 'plantify_chunk_reload_once';
+
 if (typeof window !== 'undefined') {
-  registerSW({ immediate: true });
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    try {
+      if (!window.sessionStorage.getItem(CHUNK_RELOAD_GUARD_KEY)) {
+        window.sessionStorage.setItem(CHUNK_RELOAD_GUARD_KEY, '1');
+        window.location.reload();
+      }
+    } catch {
+      window.location.reload();
+    }
+  });
+
+  if (import.meta.env.PROD) {
+    try {
+      registerSW({
+        immediate: true,
+        onRegisterError() {
+          // Ignore SW registration failures in restricted/private contexts
+        },
+      });
+    } catch {
+      // Never block app boot on SW registration
+    }
+  } else if ('serviceWorker' in navigator) {
+    // In dev preview, clear any previously registered service worker / precache
+    // so stale cached chunks from prior builds cannot cause a blank screen.
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((reg) => reg.unregister())))
+      .catch(() => undefined);
+    if ('caches' in window) {
+      void window.caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((key) => key.startsWith('workbox-precache') || key.startsWith('plantify-pages-'))
+              .map((key) => window.caches.delete(key)),
+          ),
+        )
+        .catch(() => undefined);
+    }
+  }
+
   document.addEventListener('focusin', (event) => {
     if (window.innerWidth >= 1024) return;
     const target = event.target as HTMLElement | null;

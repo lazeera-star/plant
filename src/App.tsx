@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AuthGate } from './components/AuthGate';
+import { BotanicalAmbientBackground } from './components/BotanicalAmbientBackground';
 import { DashboardView } from './components/DashboardView';
 import { TabErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator, OfflineSyncStatusBadge, PWAInstallButton } from './components/PWAInstallButton';
@@ -78,11 +79,6 @@ const PlantProfileView = lazy(() =>
 );
 const SettingsSecurityView = lazy(() =>
   import('./components/SettingsSecurityView').then((m) => ({ default: m.SettingsSecurityView })),
-);
-const BotanicalAmbientBackground = lazy(() =>
-  import('./components/BotanicalAmbientBackground').then((m) => ({
-    default: m.BotanicalAmbientBackground,
-  })),
 );
 
 function TabLoadingFallback({ language }: { language: SupportedLanguage }) {
@@ -1149,9 +1145,7 @@ export default function App() {
 
   return (
     <div className="relative min-h-[100dvh] bg-[#F7F3E8] dark:bg-[#111714] text-[#1D2923] dark:text-[#F3EFE6] flex">
-      <Suspense fallback={null}>
-        <BotanicalAmbientBackground theme={isDarkActive ? 'dark' : 'light'} />
-      </Suspense>
+      <BotanicalAmbientBackground theme={isDarkActive ? 'dark' : 'light'} />
 
       {/* Deep Forest Green Sidebar (#123524) — 4 Core Tabs */}
       <aside className="relative z-20 hidden lg:flex w-64 shrink-0 flex-col justify-between bg-[#123524] text-[#F7F3E8] p-5 sticky top-0 h-[100dvh] border-e border-[#0D281B]">

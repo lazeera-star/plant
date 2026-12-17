@@ -480,4 +480,55 @@ html.dark .plant-card-elevate-subtle {
     visibility: hidden;
     pointer-events: none;
   }
+
+  .botanical-ambient-sway-a,
+  .botanical-ambient-sway-b,
+  .botanical-ambient-drift {
+    animation: none !important;
+  }
 }
+
+@keyframes botanical-ambient-sway-a {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(6px, -8px, 0) rotate(2.4deg);
+  }
+}
+
+@keyframes botanical-ambient-sway-b {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-7px, 7px, 0) rotate(-2.2deg);
+  }
+}
+
+@keyframes botanical-ambient-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(10px, -12px, 0) scale(1.04);
+    opacity: 1;
+  }
+}
+
+.botanical-ambient-sway-a {
+  animation: botanical-ambient-sway-a 19s ease-in-out infinite;
+  will-change: transform;
+}
+
+.botanical-ambient-sway-b {
+  animation: botanical-ambient-sway-b 23s ease-in-out infinite;
+  will-change: transform;
+}
+
+.botanical-ambient-drift {
+  animation: botanical-ambient-drift 17s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+

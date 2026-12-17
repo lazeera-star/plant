@@ -53,7 +53,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -103,8 +103,12 @@ export default defineConfig(() => {
         '@supabase/supabase-js',
         'dexie',
         'recharts',
-        'three',
-        'three/examples/jsm/environments/RoomEnvironment.js',
+        'workbox-window',
+        'workbox-cacheable-response',
+        'workbox-expiration',
+        'workbox-precaching',
+        'workbox-routing',
+        'workbox-strategies',
       ],
     },
     build: {
@@ -129,9 +133,6 @@ export default defineConfig(() => {
               }
               if (id.includes('/dexie/')) {
                 return 'offline-vendor';
-              }
-              if (id.includes('/node_modules/three/')) {
-                return 'three-vendor';
               }
             }
             if (

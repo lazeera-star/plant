@@ -909,27 +909,50 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     const bgHtml = renderToStaticMarkup(
       React.createElement(BotanicalAmbientBackground, { theme: 'light' }),
     );
-    expect(bgHtml).toContain('data-testid="botanical-3d-background"');
+    expect(bgHtml).toContain('data-testid="botanical-ambient-background"');
     expect(bgHtml).toContain('aria-hidden="true"');
     expect(bgHtml).toContain('pointer-events-none');
     expect(bgHtml).toContain('fixed inset-0 z-0');
+    expect(bgHtml).toContain('botanical-ambient-sway-a');
 
     const bgSource = readProjectFile('src/components/BotanicalAmbientBackground.tsx');
-    expect(bgSource).toContain('prefers-reduced-motion: reduce');
-    expect(bgSource).toContain('RoomEnvironment');
-    expect(bgSource).toContain('detectSoftwareWebGL');
-    expect(bgSource).toContain('renderer.dispose()');
-    expect(bgSource).toContain('new THREE.Timer()');
-    expect(bgSource).toContain('timer.update(timestamp)');
-    expect(bgSource).toContain('timer.getElapsed()');
-    expect(bgSource).toContain('timer.dispose()');
-    expect(bgSource).not.toContain('THREE.Clock');
+    expect(bgSource).not.toContain("'three'");
+    expect(bgSource).not.toContain('"three"');
+    expect(bgSource).not.toContain('RoomEnvironment');
+    expect(bgSource).not.toContain('THREE.');
     expect(bgSource).not.toMatch(/(?<!sm:)min-w-\[2[0-9]{2}px\]/);
 
+    const viteConfigSource = readProjectFile('vite.config.ts');
+    expect(viteConfigSource).not.toContain("'three'");
+    expect(viteConfigSource).not.toContain('RoomEnvironment');
+    expect(viteConfigSource).not.toContain('three-vendor');
+    expect(viteConfigSource).toContain('enabled: false');
+    expect(viteConfigSource).toContain("'workbox-window'");
+
+    const pkgSource = readProjectFile('package.json');
+    expect(pkgSource).not.toContain('"three"');
+    expect(pkgSource).not.toContain('"@types/three"');
+
+    const cssSource = readProjectFile('src/index.css');
+    expect(cssSource).toContain('@keyframes botanical-ambient-sway-a');
+    expect(cssSource).toContain('.botanical-ambient-sway-a');
+    expect(cssSource).toContain('animation: none !important;');
+
     const appSource = readProjectFile('src/App.tsx');
-    expect(appSource).toContain('BotanicalAmbientBackground');
+    expect(appSource).toContain("import { BotanicalAmbientBackground } from './components/BotanicalAmbientBackground'");
+    expect(appSource).not.toContain("import('./components/BotanicalAmbientBackground')");
     expect(appSource).not.toContain('backdrop-blur-sm');
     expect(appSource).not.toContain('backdrop-blur-md');
+
+    const mainSource = readProjectFile('src/main.tsx');
+    expect(mainSource).toContain('vite:preloadError');
+    expect(mainSource).toContain('import.meta.env.PROD');
+    expect(mainSource).toContain('reg.unregister()');
+
+    const swSource = readProjectFile('src/sw.ts');
+    expect(swSource).toContain('NetworkFirst');
+    expect(swSource).toContain('cleanupOutdatedCaches()');
+    expect(swSource).toContain("request.mode === 'navigate'");
   });
 
   it('renders a Dashboard quick-action Log Care button and builds today watering/fertilizing tasks cleanly', () => {

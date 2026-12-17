@@ -42,7 +42,11 @@ import {
 } from '../lib/mobileNotificationPlatform';
 import { play, useSoundPreferences } from '../lib/sound';
 import { formatDateTime12h } from '../lib/timeFormat';
-import { isDemoAuthUser } from '../lib/demoAuth';
+import {
+  isDemoAuthUser,
+  readSavedDemoProfiles,
+  signInDemoInstant,
+} from '../lib/demoAuth';
 import {
   updateSupabasePassword,
   type SupabasePlantRow,
@@ -1247,7 +1251,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
                 {isHi
                   ? `साइन-इन खाता: ${user.email || user.id}`
                   : `Signed in as ${user.email || user.id}`}
-                {isDemoAuthUser(user) ? (isHi ? ' · डेमो OTP मोड' : ' · Demo OTP Mode') : ''}
+                {isDemoAuthUser(user) ? (isHi ? ' · डेमो मोड' : ' · Demo Mode') : ''}
               </p>
             </div>
           </div>
@@ -1268,6 +1272,67 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
             ? 'आपके पौधे और निजी फ़ोटो आपके खाते में सहेजे जाते हैं। स्कैन फ़ोटो और सहायक प्रश्न Google Gemini को भेजे जाते हैं। केयरटेकर फ़ोन नंबर तीसरे पक्ष का डेटा है जिसे आप कभी भी हटा सकते हैं।'
             : 'Your plants and private photos are stored in your account. Scan photos and assistant messages are sent to Google Gemini. Caretaker phone numbers are third-party data you can remove at any time.'}
         </p>
+
+        {isDemoAuthUser(user) && (
+          <div
+            data-testid="settings-demo-switcher"
+            className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5 sm:p-4 space-y-2.5"
+          >
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-semibold text-[#123524] dark:text-[#F3EFE6]">
+                {isHi ? 'डेमो खाता बदलें' : 'Switch Demo Account'}
+              </h3>
+              <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                {isHi
+                  ? 'प्रत्येक डेमो प्रोफ़ाइल के अपने अलग पौधे और शेड्यूल होते हैं। किसी भी समय बदलें या साइन आउट करें।'
+                  : 'Each demo profile keeps its own separate plants and schedule. Switch anytime or sign out below.'}
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              {readSavedDemoProfiles().map((preset) => {
+                const isCurrent =
+                  (user.email || '').trim().toLowerCase() === preset.email.trim().toLowerCase();
+                return (
+                  <button
+                    key={preset.email}
+                    type="button"
+                    disabled={isCurrent}
+                    onClick={() => {
+                      void signInDemoInstant({
+                        mode: 'login',
+                        identifier: preset.email,
+                        displayName: preset.displayName,
+                      });
+                    }}
+                    className={`w-full text-left rounded-xl border px-3 py-2.5 min-h-[48px] flex items-center justify-between gap-2 transition-colors ${
+                      isCurrent
+                        ? 'border-[#123524] dark:border-[#9BB39E] bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#F3EFE6]'
+                        : 'border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] hover:border-[#123524] dark:hover:border-[#9BB39E]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold block truncate">
+                        {preset.displayName}
+                      </span>
+                      <span className="text-[11px] font-mono-tabular text-[#526057] dark:text-[#B9C5BD] block truncate">
+                        {preset.email}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold shrink-0 text-[#1F4E3D] dark:text-[#9BB39E]">
+                      {isCurrent
+                        ? isHi
+                          ? 'सक्रिय'
+                          : 'Active'
+                        : isHi
+                        ? 'बदलें'
+                        : 'Switch'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {!isDemoAuthUser(user) && (
           <>

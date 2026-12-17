@@ -58,6 +58,7 @@ import {
   signUpWithBetaInvite,
 } from './server/invites.ts';
 import {
+  createInstantDemoSession,
   DemoOtpError,
   isDemoOtpEnabled,
   requestDemoOtpChallenge,
@@ -75,6 +76,7 @@ import {
   deleteAccountBodySchema,
   demoOtpRequestBodySchema,
   demoOtpVerifyBodySchema,
+  demoSessionBodySchema,
   emptyQuerySchema,
   locationReverseQuerySchema,
   notificationSubscribeBodySchema,
@@ -311,6 +313,29 @@ export function createApp() {
         return;
       }
       sendJsonError(res, 500, 'DEMO_OTP_VERIFY_ERROR', 'Unable to verify demo OTP right now.');
+    }
+  });
+
+  app.post('/api/auth/demo/session', demoOtpIpRateLimit, (req: Request, res: Response) => {
+    try {
+      const body = validateRequestInput(demoSessionBodySchema, req.body, res, 'VALIDATION_ERROR');
+      if (!body) return;
+
+      const session = createInstantDemoSession({
+        mode: body.mode,
+        identifier: body.identifier,
+        email: body.email,
+        displayName: body.displayName,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      sendJsonOk(res, session, 200);
+    } catch (err) {
+      if (err instanceof DemoOtpError) {
+        res.setHeader('Cache-Control', 'no-store');
+        sendJsonError(res, err.statusCode, err.code, err.message);
+        return;
+      }
+      sendJsonError(res, 500, 'DEMO_SESSION_ERROR', 'Unable to start a demo session right now.');
     }
   });
 

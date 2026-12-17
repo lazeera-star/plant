@@ -29,10 +29,62 @@ export interface DemoOtpVerifyResult {
   user: User;
 }
 
+export interface DemoAccountPreset {
+  id: string;
+  displayName: string;
+  email: string;
+  roleEn: string;
+  roleHi: string;
+  isPreset?: boolean;
+}
+
+export const DEMO_LOGIN_PRESETS: readonly DemoAccountPreset[] = [
+  {
+    id: 'jasmine',
+    displayName: 'Jasmine',
+    email: 'jasmine.demo@plantify.local',
+    roleEn: 'Balcony & Herb Gardener',
+    roleHi: 'बालकनी और हर्ब गार्डनर',
+    isPreset: true,
+  },
+  {
+    id: 'aarav',
+    displayName: 'Aarav',
+    email: 'aarav.balcony@plantify.local',
+    roleEn: 'Sunny Balcony Collector',
+    roleHi: 'धूप वाली बालकनी संग्रह',
+    isPreset: true,
+  },
+  {
+    id: 'meera',
+    displayName: 'Meera',
+    email: 'meera.indoor@plantify.local',
+    roleEn: 'Indoor Foliage Lover',
+    roleHi: 'इनडोर पौधों की शौकीन',
+    isPreset: true,
+  },
+  {
+    id: 'rohan',
+    displayName: 'Rohan',
+    email: 'rohan.edibles@plantify.local',
+    roleEn: 'Kitchen & Edibles Grower',
+    roleHi: 'किचन और सब्ज़ी गार्डनर',
+    isPreset: true,
+  },
+] as const;
+
 type DemoAuthListener = (user: User | null) => void;
 
 const DEMO_PROFILE_PREFIX = 'plantify_demo_profile_';
 const DEMO_PLANTS_PREFIX = 'plantify_demo_plants_';
+// Non-secret demo identity hint only (NEVER stores Bearer tokens or credentials).
+const DEMO_ACTIVE_PROFILE_KEY = 'plantify_demo_active_profile';
+const DEMO_SAVED_PROFILES_KEY = 'plantify_demo_saved_profiles';
+
+interface StoredDemoProfileHint {
+  email: string;
+  displayName: string;
+}
 
 // Session Bearer token is kept strictly in JS memory (never localStorage/sessionStorage).
 let activeDemoToken: string | null = null;
@@ -176,6 +228,7 @@ export async function verifyDemoOtp(params: {
 
   activeDemoToken = res.token;
   activeDemoUser = userObj;
+  persistDemoAccountHint({ email: res.user.email, displayName: resolvedName });
   notifyListeners();
 
   return {
@@ -187,10 +240,131 @@ export async function verifyDemoOtp(params: {
   };
 }
 
+export async function signInDemoInstant(params: {
+  mode?: 'login' | 'signup';
+  identifier?: string;
+  displayName?: string;
+}): Promise<DemoOtpVerifyResult> {
+  const previousToken = activeDemoToken;
+  const res = await apiFetchJson<{
+    token: string;
+    expiresInSeconds: number;
+    isExistingUser: boolean;
+    demoMode: true;
+    user: {
+      id: string;
+      email: string;
+      displayName: string;
+      isDemo: true;
+    };
+  }>('/api/auth/demo/session', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      mode: params.mode || 'login',
+      ...(params.identifier?.trim() ? { identifier: params.identifier.trim() } : {}),
+      ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
+    }),
+    timeoutMs: 8000,
+  });
+
+  const existingProfile = readDemoProfileRow(res.user.id);
+  const resolvedName =
+    params.displayName?.trim() ||
+    existingProfile?.full_name?.trim() ||
+    res.user.displayName ||
+    '';
+
+  const userObj = buildDemoUserObject({
+    id: res.user.id,
+    email: res.user.email,
+    displayName: resolvedName,
+  });
+
+  activeDemoToken = res.token;
+  activeDemoUser = userObj;
+  persistDemoAccountHint({ email: res.user.email, displayName: resolvedName });
+  notifyListeners();
+
+  // Best-effort revoke previous demo token when switching between demo accounts
+  if (previousToken && previousToken !== res.token) {
+    void fetch('/api/auth/demo-otp/logout', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${previousToken}`,
+      },
+      body: JSON.stringify({}),
+    }).catch(() => {});
+  }
+
+  return {
+    token: res.token,
+    expiresInSeconds: res.expiresInSeconds,
+    isExistingUser: res.isExistingUser || Boolean(existingProfile),
+    demoMode: true,
+    user: userObj,
+  };
+}
+
+export function readSavedDemoProfiles(): DemoAccountPreset[] {
+  const stored = readStorage<StoredDemoProfileHint[]>(DEMO_SAVED_PROFILES_KEY, []);
+  const byEmail = new Map<string, DemoAccountPreset>();
+  for (const preset of DEMO_LOGIN_PRESETS) {
+    byEmail.set(preset.email.toLowerCase(), preset);
+  }
+  if (Array.isArray(stored)) {
+    for (const item of stored) {
+      if (!item || typeof item.email !== 'string' || !item.email.trim()) continue;
+      const key = item.email.trim().toLowerCase();
+      if (byEmail.has(key)) continue;
+      const displayName =
+        typeof item.displayName === 'string' && item.displayName.trim()
+          ? item.displayName.trim()
+          : key.split('@')[0];
+      byEmail.set(key, {
+        id: `custom_${key}`,
+        displayName,
+        email: key,
+        roleEn: 'Custom Demo Profile',
+        roleHi: 'कस्टम डेमो प्रोफ़ाइल',
+        isPreset: false,
+      });
+    }
+  }
+  return Array.from(byEmail.values());
+}
+
+export async function restoreDemoSessionIfSaved(): Promise<User | null> {
+  if (activeDemoUser && activeDemoToken) {
+    return activeDemoUser;
+  }
+  const saved = readStorage<StoredDemoProfileHint | null>(DEMO_ACTIVE_PROFILE_KEY, null);
+  if (!saved || typeof saved.email !== 'string' || !saved.email.trim()) {
+    return null;
+  }
+  try {
+    const res = await signInDemoInstant({
+      mode: 'login',
+      identifier: saved.email.trim(),
+      displayName: saved.displayName?.trim() || undefined,
+    });
+    return res.user;
+  } catch {
+    clearActiveDemoProfileHint();
+    return null;
+  }
+}
+
 export async function signOutDemoSession(): Promise<void> {
   const token = activeDemoToken;
   activeDemoToken = null;
   activeDemoUser = null;
+  clearActiveDemoProfileHint();
   notifyListeners();
 
   if (token) {
@@ -234,6 +408,34 @@ function writeStorage(key: string, value: unknown): void {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // ignore quota errors
+  }
+}
+
+function persistDemoAccountHint(hint: StoredDemoProfileHint): void {
+  const email = hint.email.trim().toLowerCase();
+  if (!email) return;
+  const cleanHint: StoredDemoProfileHint = {
+    email,
+    displayName: hint.displayName.trim().slice(0, 100),
+  };
+  writeStorage(DEMO_ACTIVE_PROFILE_KEY, cleanHint);
+
+  const isPreset = DEMO_LOGIN_PRESETS.some((p) => p.email.toLowerCase() === email);
+  if (!isPreset) {
+    const existing = readStorage<StoredDemoProfileHint[]>(DEMO_SAVED_PROFILES_KEY, []);
+    const filtered = (Array.isArray(existing) ? existing : []).filter(
+      (item) => item && typeof item.email === 'string' && item.email.trim().toLowerCase() !== email,
+    );
+    writeStorage(DEMO_SAVED_PROFILES_KEY, [cleanHint, ...filtered].slice(0, 12));
+  }
+}
+
+function clearActiveDemoProfileHint(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(DEMO_ACTIVE_PROFILE_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -355,6 +557,7 @@ export function clearDemoUserStorage(uid: string): void {
   try {
     window.localStorage.removeItem(`${DEMO_PROFILE_PREFIX}${uid}`);
     window.localStorage.removeItem(`${DEMO_PLANTS_PREFIX}${uid}`);
+    window.localStorage.removeItem(DEMO_ACTIVE_PROFILE_KEY);
   } catch {
     // ignore storage errors
   }

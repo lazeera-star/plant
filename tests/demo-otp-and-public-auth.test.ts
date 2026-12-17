@@ -14,15 +14,19 @@ import { clearAuthTokenCacheForTests } from '../server/auth';
 import { AuthGate } from '../src/components/AuthGate';
 import '../src/i18n';
 import {
+  DEMO_LOGIN_PRESETS,
   clearDemoUserStorage,
   getActiveDemoAuthToken,
   getActiveDemoUser,
   insertDemoPlantRow,
   isDemoAuthUser,
   readDemoPlantRows,
+  readSavedDemoProfiles,
   requestDemoOtp,
   resetDemoAuthForTests,
+  restoreDemoSessionIfSaved,
   saveDemoProfileOwnerName,
+  signInDemoInstant,
   signOutDemoSession,
   syncDemoProfileRow,
   verifyDemoOtp,
@@ -119,10 +123,18 @@ describe('Public Auth & Demo OTP Flow', () => {
     expect(html).not.toContain('Closed Beta');
     expect(html).toContain('demo-mode-banner');
     expect(html).toContain('No Email Sent');
+    expect(html).toContain('demo-preset-list');
+    expect(html).toContain('jasmine.demo@plantify.local');
+    expect(html).toContain('aarav.balcony@plantify.local');
+    expect(html).toContain('meera.indoor@plantify.local');
+    expect(html).toContain('rohan.edibles@plantify.local');
+    expect(html).toContain('demo-mode-signup-tab');
+    expect(html).toContain('demo-instant-login-input');
     expect(html).toContain('demo-otp-email-input');
     expect(html).toContain('demo-otp-request-btn');
     expect(html).toContain('auth-tab-email-otp');
     expect(html).toContain('auth-tab-password');
+    expect(html).not.toContain('type="tel"');
   });
 
   it('supports full Demo OTP signup, OTP verification, protected API call, logout, and existing-user login', async () => {
@@ -366,5 +378,122 @@ describe('Public Auth & Demo OTP Flow', () => {
       Authorization: `Bearer ${demoToken}`,
     });
     expect(rejectedTokenRes.status).toBe(401);
+
+    const disabledInstantRes = await sendLocalJson(server!, 'POST', '/api/auth/demo/session', {
+      mode: 'login',
+      identifier: 'jasmine.demo@plantify.local',
+      displayName: 'Jasmine',
+    });
+    expect(disabledInstantRes.status).toBe(403);
+    expect(disabledInstantRes.json.error.code).toBe('DEMO_MODE_DISABLED');
+  });
+
+  it('supports one-click instant Demo Login presets, phone-free Demo Sign-Up, account switching, and reload restore without storing tokens', async () => {
+    expect(DEMO_LOGIN_PRESETS.map((p) => p.email)).toEqual([
+      'jasmine.demo@plantify.local',
+      'aarav.balcony@plantify.local',
+      'meera.indoor@plantify.local',
+      'rohan.edibles@plantify.local',
+    ]);
+
+    // 1. Signup validation rejects missing displayName
+    const missingNameRes = await sendLocalJson(server!, 'POST', '/api/auth/demo/session', {
+      mode: 'signup',
+      identifier: 'noname_handle',
+    });
+    expect(missingNameRes.status).toBe(400);
+    expect(missingNameRes.json.error.code).toBe('DEMO_NAME_REQUIRED');
+
+    // 2. Display-name-only signup (no email, no phone, no OTP) works cleanly
+    const nameOnlyRes = await sendLocalJson(server!, 'POST', '/api/auth/demo/session', {
+      mode: 'signup',
+      displayName: 'Priya Sharma',
+    });
+    expect(nameOnlyRes.status).toBe(200);
+    expect(nameOnlyRes.json.data.user.email).toBe('priya.sharma.demo@plantify.local');
+    expect(nameOnlyRes.json.data.user.displayName).toBe('Priya Sharma');
+
+    // 3. Username/handle signup normalizes cleanly to @plantify.local
+    const handleSignupRes = await sendLocalJson(server!, 'POST', '/api/auth/demo/session', {
+      mode: 'signup',
+      displayName: 'Kabir',
+      identifier: '@kabir_balcony',
+    });
+    expect(handleSignupRes.status).toBe(200);
+    expect(handleSignupRes.json.data.user.email).toBe('kabir_balcony@plantify.local');
+
+    // Protected route accepts the instant demo Bearer token
+    const protectedRes = await sendLocalJson(server!, 'GET', '/api/auth/beta-status', undefined, {
+      Authorization: `Bearer ${handleSignupRes.json.data.token}`,
+    });
+    expect(protectedRes.status).toBe(200);
+    expect(protectedRes.json.data.authorized).toBe(true);
+
+    // 4. Client instant preset login -> custom signup -> switch -> reload restore -> sign out
+    const storageMap = new Map<string, string>();
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storageMap.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          storageMap.delete(k);
+        },
+      },
+    });
+
+    const addr = server!.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' && input.startsWith('/') ? `${baseUrl}${input}` : input;
+      return originalFetch(url, init);
+    }) as typeof fetch;
+
+    const jasmineSession = await signInDemoInstant({
+      mode: 'login',
+      identifier: 'jasmine.demo@plantify.local',
+      displayName: 'Jasmine',
+    });
+    expect(jasmineSession.user.email).toBe('jasmine.demo@plantify.local');
+    expect(getActiveDemoAuthToken()).toBe(jasmineSession.token);
+
+    insertDemoPlantRow(jasmineSession.user.id, {
+      user_id: jasmineSession.user.id,
+      name: 'Jasmine Vine',
+      task_type: 'watering',
+      frequency_days: 2,
+      next_due_date: '2026-12-18',
+      completed_today: false,
+    });
+
+    // Switch to custom signed-up demo user (no phone number or OTP)
+    const customSession = await signInDemoInstant({
+      mode: 'signup',
+      displayName: 'Ananya',
+      identifier: 'ananya_herbs',
+    });
+    expect(customSession.user.email).toBe('ananya_herbs@plantify.local');
+    expect(customSession.user.id).not.toBe(jasmineSession.user.id);
+    expect(readDemoPlantRows(customSession.user.id)).toHaveLength(0);
+    expect(readSavedDemoProfiles().some((p) => p.email === 'ananya_herbs@plantify.local')).toBe(true);
+
+    // Bearer token must NEVER appear in localStorage
+    const allStoredValues = Array.from(storageMap.values()).join(' ');
+    expect(allStoredValues).not.toContain('plantify_demo_v1.');
+
+    // Simulate page reload (in-memory state reset, non-secret profile hint preserved)
+    resetDemoAuthForTests();
+    expect(getActiveDemoAuthToken()).toBeNull();
+    const restoredUser = await restoreDemoSessionIfSaved();
+    expect(restoredUser?.email).toBe('ananya_herbs@plantify.local');
+    expect(getActiveDemoAuthToken()).toBeTruthy();
+
+    // Sign out clears both memory token and saved active profile hint
+    await signOutDemoSession();
+    expect(getActiveDemoUser()).toBeNull();
+    expect(await restoreDemoSessionIfSaved()).toBeNull();
+
+    vi.unstubAllGlobals();
   });
 });

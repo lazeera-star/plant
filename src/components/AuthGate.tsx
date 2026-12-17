@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertTriangle,
+  ArrowRight,
   Clock,
   FileText,
   FlaskConical,
@@ -12,16 +13,22 @@ import {
   Mail,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   SunMoon,
+  UserPlus,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import { SUPPORTED_LANGUAGES } from '../i18n';
 import {
+  DEMO_LOGIN_PRESETS,
   fetchAuthConfig,
+  readSavedDemoProfiles,
   requestDemoOtp,
+  signInDemoInstant,
   verifyDemoOtp,
   type AuthRuntimeConfig,
+  type DemoAccountPreset,
   type DemoOtpRequestResult,
 } from '../lib/demoAuth';
 import {
@@ -79,15 +86,23 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     googleOAuthSupported: isSupabaseConfigured,
   });
 
-  const [authMethod, setAuthMethod] = useState<AuthMethod>(
-    isSupabaseConfigured ? 'email_otp' : 'demo_otp',
-  );
+  const [authMethod, setAuthMethod] = useState<AuthMethod>('demo_otp');
+  const [demoModeTab, setDemoModeTab] = useState<'login' | 'signup'>('login');
   const [passwordMode, setPasswordMode] = useState<'signin' | 'signup'>('signin');
 
   // Shared identity fields
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+
+  // Instant Demo Login / Demo Sign Up state (no phone number or SMS/OTP required)
+  const [demoLoginIdentifier, setDemoLoginIdentifier] = useState('');
+  const [demoSignupName, setDemoSignupName] = useState('');
+  const [demoSignupIdentifier, setDemoSignupIdentifier] = useState('');
+  const [savedDemoProfiles, setSavedDemoProfiles] = useState<DemoAccountPreset[]>(() =>
+    typeof window !== 'undefined' ? readSavedDemoProfiles() : [...DEMO_LOGIN_PRESETS],
+  );
+  const [activePresetBusyId, setActivePresetBusyId] = useState<string | null>(null);
 
   // Demo OTP state
   const [demoChallenge, setDemoChallenge] = useState<DemoOtpRequestResult | null>(null);
@@ -149,6 +164,82 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setAuthMethod(next);
     setError(null);
     setInfo(null);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Instant Demo Login & Demo Sign-Up Handlers (No phone number or OTP required)
+  // ---------------------------------------------------------------------------
+  const handleQuickDemoPresetLogin = async (preset: DemoAccountPreset) => {
+    setBusy(true);
+    setActivePresetBusyId(preset.id);
+    setError(null);
+    setInfo(null);
+    try {
+      await signInDemoInstant({
+        mode: 'login',
+        identifier: preset.email,
+        displayName: preset.displayName,
+      });
+      setSavedDemoProfiles(readSavedDemoProfiles());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('auth.authErrorGeneric'));
+    } finally {
+      setBusy(false);
+      setActivePresetBusyId(null);
+    }
+  };
+
+  const handleInstantDemoLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = demoLoginIdentifier.trim();
+    if (!cleaned) {
+      setError(
+        isHi
+          ? 'कृपया ऊपर से कोई डेमो उपयोगकर्ता चुनें या डेमो नाम / ईमेल दर्ज करें।'
+          : 'Pick a demo user above or enter a demo name, username, or email.',
+      );
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      await signInDemoInstant({
+        mode: 'login',
+        identifier: cleaned,
+      });
+      setSavedDemoProfiles(readSavedDemoProfiles());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('auth.authErrorGeneric'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleInstantDemoSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = demoSignupName.trim();
+    if (!cleanName) {
+      setError(
+        isHi ? 'कृपया अपना प्रदर्शन नाम दर्ज करें।' : 'Please enter a display name for your demo profile.',
+      );
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setInfo(null);
+    try {
+      await signInDemoInstant({
+        mode: 'signup',
+        displayName: cleanName,
+        identifier: demoSignupIdentifier.trim() || undefined,
+      });
+      setSavedDemoProfiles(readSavedDemoProfiles());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('auth.authErrorGeneric'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -580,7 +671,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </div>
 
           {/* -----------------------------------------------------------------
-              METHOD 1: DEMO OTP FLOW (Clearly labelled, no email claimed)
+              METHOD 1: INSTANT DEMO LOGIN & DEMO SIGN-UP (No Phone / No OTP)
              ----------------------------------------------------------------- */}
           {authMethod === 'demo_otp' && runtimeConfig.demoOtpEnabled && (
             <div className="space-y-4">
@@ -592,181 +683,390 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <FlaskConical className="w-4 h-4 shrink-0" />
                   <span>
                     {isHi
-                      ? 'डेमो OTP मोड · परीक्षण के लिए (कोई ईमेल नहीं भेजा जाता)'
-                      : 'DEMO OTP MODE · For Testing (No Email Sent)'}
+                      ? 'त्वरित डेमो प्रवेश · कोई फ़ोन नंबर, SMS या ईमेल नहीं भेजा जाता'
+                      : 'INSTANT DEMO ACCESS · No Phone or OTP · No Email Sent'}
                   </span>
                 </p>
                 <p className="leading-relaxed opacity-90">
                   {isHi
-                    ? 'आपका अस्थायी 6-अंकीय OTP सीधे यहीं दिखाया जाएगा। OTP 5 मिनट में समाप्त होता है और अधिकतम 5 प्रयास अनुमत हैं।'
-                    : 'Your temporary 6-digit OTP is displayed on-screen instead of emailing it. Each code expires in 5 minutes with a 5-attempt limit.'}
+                    ? 'बिना किसी मोबाइल नंबर या OTP की प्रतीक्षा के एक टैप में डेमो खाते से साइन इन करें या नया डेमो प्रोफ़ाइल बनाएँ।'
+                    : 'Sign in with one click using a demo gardener profile or create a custom demo account—no real phone number or OTP needed.'}
                 </p>
               </div>
 
-              {!demoChallenge ? (
-                <form onSubmit={(e) => void handleRequestDemoOtp(e)} className="space-y-3.5">
-                  <div>
-                    <label
-                      htmlFor="demo-otp-email"
-                      className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
-                    >
-                      {t('auth.emailLabel')}
-                    </label>
-                    <input
-                      id="demo-otp-email"
-                      data-testid="demo-otp-email-input"
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="gardener@example.com"
-                      className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
-                    />
-                  </div>
+              {/* Demo Login vs Demo Sign Up switcher */}
+              <div
+                role="tablist"
+                aria-label={isHi ? 'डेमो मोड विकल्प' : 'Demo mode options'}
+                className="flex rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 gap-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={demoModeTab === 'login'}
+                  data-testid="demo-mode-login-tab"
+                  onClick={() => {
+                    setDemoModeTab('login');
+                    setError(null);
+                    setInfo(null);
+                  }}
+                  className={`flex-1 rounded-lg py-2 px-2.5 text-xs font-semibold transition-colors min-h-[44px] ${
+                    demoModeTab === 'login'
+                      ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
+                      : 'text-[#526057] dark:text-[#B9C5BD]'
+                  }`}
+                >
+                  {isHi ? 'डेमो लॉगिन' : 'Demo Login'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={demoModeTab === 'signup'}
+                  data-testid="demo-mode-signup-tab"
+                  onClick={() => {
+                    setDemoModeTab('signup');
+                    setError(null);
+                    setInfo(null);
+                  }}
+                  className={`flex-1 rounded-lg py-2 px-2.5 text-xs font-semibold transition-colors min-h-[44px] ${
+                    demoModeTab === 'signup'
+                      ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
+                      : 'text-[#526057] dark:text-[#B9C5BD]'
+                  }`}
+                >
+                  {isHi ? 'डेमो साइन अप' : 'Demo Sign Up'}
+                </button>
+              </div>
 
-                  <div>
-                    <label
-                      htmlFor="demo-otp-name"
-                      className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
-                    >
-                      {isHi ? 'पूरा नाम (नए खाते के लिए वैकल्पिक)' : 'Full name (optional for returning users)'}
-                    </label>
-                    <input
-                      id="demo-otp-name"
-                      data-testid="demo-otp-name-input"
-                      type="text"
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder={isHi ? 'उदा. आरव' : 'e.g. Asha'}
-                      className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
-                    />
-                  </div>
+              {error && (
+                <div role="alert" className="rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] p-3 text-xs text-[#C26A4A]">
+                  {error}
+                </div>
+              )}
 
-                  {error && (
-                    <div role="alert" className="rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] p-3 text-xs text-[#C26A4A]">
-                      {error}
+              {demoModeTab === 'login' ? (
+                <div className="space-y-4">
+                  {/* Quick-select demo accounts vertical list (zero cramped chips on 320px) */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-[#526057] dark:text-[#B9C5BD]">
+                      {isHi ? 'एक-क्लिक डेमो खाता चुनें' : 'Quick-select a demo gardener'}
+                    </p>
+                    <div
+                      data-testid="demo-preset-list"
+                      className="space-y-2"
+                    >
+                      {savedDemoProfiles.map((preset) => {
+                        const isThisBusy = activePresetBusyId === preset.id;
+                        return (
+                          <button
+                            key={preset.email}
+                            type="button"
+                            data-testid={`demo-preset-${preset.id}`}
+                            disabled={busy}
+                            onClick={() => void handleQuickDemoPresetLogin(preset)}
+                            className="w-full text-left rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] hover:border-[#1F4E3D] dark:hover:border-[#9BB39E] hover:bg-[#F1F5EE] dark:hover:bg-[#192820] px-3.5 py-2.5 min-h-[56px] flex items-center justify-between gap-3 transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1F4E3D]"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] truncate">
+                                  {preset.displayName}
+                                </span>
+                                <span className="text-[11px] font-medium text-[#1F4E3D] dark:text-[#9BB39E]">
+                                  {isHi ? preset.roleHi : preset.roleEn}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-mono-tabular text-[#526057] dark:text-[#B9C5BD] truncate mt-0.5">
+                                {preset.email}
+                              </p>
+                            </div>
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#1F4E3D] dark:text-[#9BB39E] shrink-0">
+                              <span>{isThisBusy ? (isHi ? 'प्रवेश...' : 'Entering...') : isHi ? 'लॉगिन' : 'Enter'}</span>
+                              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  )}
+                  </div>
 
-                  <button
-                    type="submit"
-                    data-testid="demo-otp-request-btn"
-                    disabled={busy}
-                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] transition-colors min-h-[48px] disabled:opacity-60"
+                  {/* Or custom demo handle / email login */}
+                  <form
+                    onSubmit={(e) => void handleInstantDemoLogin(e)}
+                    className="space-y-2.5 pt-3 border-t border-[#E4DDD0] dark:border-[#2A3830]"
                   >
-                    <KeyRound className="w-4 h-4" />
-                    <span>{isHi ? 'डेमो OTP जनरेट करें' : 'Generate Demo OTP'}</span>
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={(e) => void handleVerifyDemoOtp(e)} className="space-y-3.5">
-                  <div className="rounded-2xl border border-[#1F4E3D]/30 dark:border-[#9BB39E]/30 bg-[#EBF0EA] dark:bg-[#192820] p-4 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
-                      <span>
-                        {isHi ? 'डेमो OTP (ईमेल नहीं भेजा गया)' : 'DEMO OTP (No Email Sent)'}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono-tabular">
-                        <Clock className="w-3.5 h-3.5" />
-                        {demoSecondsLeft > 0
-                          ? formatCountdown(demoSecondsLeft)
-                          : isHi
-                          ? 'समाप्त'
-                          : 'Expired'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between gap-3">
-                      <span
-                        data-testid="demo-otp-code"
-                        className="font-mono-tabular text-2xl font-bold tracking-[0.25em] text-[#123524] dark:text-[#F3EFE6] select-all"
-                      >
-                        {demoChallenge.demoOtp}
-                      </span>
-                      <span
-                        data-testid="demo-otp-attempts"
-                        className="text-[11px] font-medium text-[#526057] dark:text-[#B9C5BD]"
-                      >
-                        {isHi
-                          ? `${demoAttemptsRemaining} प्रयास शेष`
-                          : `${demoAttemptsRemaining} attempts left`}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD]">
+                    <label
+                      htmlFor="demo-instant-identifier"
+                      className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD]"
+                    >
                       {isHi
-                        ? `${demoChallenge.email} के लिए जारी किया गया`
-                        : `Generated for ${demoChallenge.email}`}
+                        ? 'या अपना डेमो नाम, यूज़रनेम या ईमेल दर्ज करें'
+                        : 'Or enter a demo name, username, or email'}
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        id="demo-instant-identifier"
+                        data-testid="demo-instant-login-input"
+                        type="text"
+                        value={demoLoginIdentifier}
+                        onChange={(e) => setDemoLoginIdentifier(e.target.value)}
+                        placeholder={isHi ? 'जैसे: jasmine.demo@plantify.local' : 'e.g. jasmine.demo@plantify.local'}
+                        className="flex-1 min-w-0 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                      />
+                      <button
+                        type="submit"
+                        data-testid="demo-instant-login-btn"
+                        disabled={busy}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] transition-colors min-h-[48px] shrink-0 disabled:opacity-60"
+                      >
+                        <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>{isHi ? 'प्रवेश करें' : 'Sign In'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              ) : (
+                <form
+                  data-testid="demo-signup-form"
+                  onSubmit={(e) => void handleInstantDemoSignup(e)}
+                  className="space-y-3.5"
+                >
+                  <div>
+                    <label
+                      htmlFor="demo-signup-name"
+                      className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
+                    >
+                      {isHi ? 'प्रदर्शन नाम (आवश्यक)' : 'Display name (required)'}
+                    </label>
+                    <input
+                      id="demo-signup-name"
+                      data-testid="demo-signup-name-input"
+                      type="text"
+                      required
+                      maxLength={100}
+                      value={demoSignupName}
+                      onChange={(e) => setDemoSignupName(e.target.value)}
+                      placeholder={isHi ? 'जैसे: प्रिया शर्मा' : 'e.g. Priya Sharma'}
+                      className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="demo-signup-identifier"
+                      className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
+                    >
+                      {isHi
+                        ? 'डेमो ईमेल या यूज़रनेम (वैकल्पिक)'
+                        : 'Demo email or username (optional)'}
+                    </label>
+                    <input
+                      id="demo-signup-identifier"
+                      data-testid="demo-signup-identifier-input"
+                      type="text"
+                      maxLength={254}
+                      value={demoSignupIdentifier}
+                      onChange={(e) => setDemoSignupIdentifier(e.target.value)}
+                      placeholder={
+                        isHi
+                          ? 'जैसे: priya.gardener@plantify.local या priya_plants'
+                          : 'e.g. priya.demo@plantify.local or priya_plants'
+                      }
+                      className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                    />
+                    <p className="mt-1.5 text-[11px] text-[#526057] dark:text-[#B9C5BD]">
+                      {isHi
+                        ? 'कोई असली मोबाइल नंबर, फ़ोन सत्यापन या SMS/OTP आवश्यक नहीं है।'
+                        : 'No real mobile number, phone validation, or SMS/OTP required.'}
                     </p>
                   </div>
 
-                  <div>
-                    <label
-                      htmlFor="demo-otp-verify-input"
-                      className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
-                    >
-                      {isHi ? '6-अंकीय डेमो OTP दर्ज करें' : 'Enter 6-digit Demo OTP'}
-                    </label>
-                    <input
-                      id="demo-otp-verify-input"
-                      data-testid="demo-otp-input"
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      required
-                      value={demoOtpInput}
-                      onChange={(e) => setDemoOtpInput(e.target.value.replace(/\D+/g, '').slice(0, 6))}
-                      placeholder="123456"
-                      className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3.5 py-2.5 text-base font-mono-tabular tracking-[0.25em] text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
-                    />
-                  </div>
-
-                  {error && (
-                    <div role="alert" className="rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] p-3 text-xs text-[#C26A4A]">
-                      {error}
-                    </div>
-                  )}
-                  {info && !error && (
-                    <div className="rounded-xl bg-[#EBF0EA] dark:bg-[#223028] p-3 text-xs text-[#1F4E3D] dark:text-[#D9E5DC]">
-                      {info}
-                    </div>
-                  )}
-
                   <button
                     type="submit"
-                    data-testid="demo-otp-verify-btn"
-                    disabled={busy || demoSecondsLeft <= 0 || demoAttemptsRemaining <= 0}
+                    data-testid="demo-signup-submit-btn"
+                    disabled={busy}
                     className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] transition-colors min-h-[48px] disabled:opacity-60"
                   >
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>{isHi ? 'डेमो OTP सत्यापित करें' : 'Verify Demo OTP'}</span>
+                    <UserPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>
+                      {busy
+                        ? isHi
+                          ? 'डेमो खाता बन रहा है...'
+                          : 'Creating demo profile...'
+                        : isHi
+                        ? 'डेमो खाता बनाएँ और प्रवेश करें'
+                        : 'Create Demo Account & Enter'}
+                    </span>
                   </button>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <button
-                      type="button"
-                      data-testid="demo-otp-regenerate-btn"
-                      disabled={busy}
-                      onClick={() => void handleRequestDemoOtp()}
-                      className="inline-flex items-center gap-1.5 font-medium text-[#1F4E3D] dark:text-[#9BB39E] hover:underline min-h-[40px]"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>{isHi ? 'नया डेमो OTP बनाएँ' : 'New Demo OTP'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => {
-                        setDemoChallenge(null);
-                        setDemoOtpInput('');
-                        setError(null);
-                        setInfo(null);
-                      }}
-                      className="text-[#526057] dark:text-[#B9C5BD] hover:underline min-h-[40px]"
-                    >
-                      {isHi ? 'ईमेल बदलें' : 'Change Email'}
-                    </button>
-                  </div>
                 </form>
               )}
+
+              {/* Optional on-screen 6-digit Demo OTP flow (kept accessible for testing) */}
+              <details className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3]/70 dark:bg-[#111714]/70 px-3.5 py-2.5">
+                <summary className="cursor-pointer list-none flex items-center justify-between gap-2 text-xs font-medium text-[#526057] dark:text-[#B9C5BD] min-h-[36px]">
+                  <span>
+                    {isHi
+                      ? 'ऑन-स्क्रीन 6-अंकीय डेमो OTP का परीक्षण करना चाहते हैं?'
+                      : 'Test on-screen 6-digit Demo OTP flow instead?'}
+                  </span>
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </summary>
+
+                <div className="pt-3 mt-2 border-t border-[#E4DDD0] dark:border-[#2A3830]">
+                  {!demoChallenge ? (
+                    <form onSubmit={(e) => void handleRequestDemoOtp(e)} className="space-y-3">
+                      <div>
+                        <label
+                          htmlFor="demo-otp-email"
+                          className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
+                        >
+                          {t('auth.emailLabel')}
+                        </label>
+                        <input
+                          id="demo-otp-email"
+                          data-testid="demo-otp-email-input"
+                          type="email"
+                          required
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="gardener@example.com"
+                          className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="demo-otp-name"
+                          className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
+                        >
+                          {isHi ? 'पूरा नाम (वैकल्पिक)' : 'Full name (optional)'}
+                        </label>
+                        <input
+                          id="demo-otp-name"
+                          data-testid="demo-otp-name-input"
+                          type="text"
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          placeholder={isHi ? 'उदा. आरव' : 'e.g. Asha'}
+                          className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                        />
+                      </div>
+
+                      <button
+                        type="submit"
+                        data-testid="demo-otp-request-btn"
+                        disabled={busy}
+                        className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#1F4E3D] dark:border-[#9BB39E] px-4 py-2.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#F3EFE6] hover:bg-[#EBF0EA] dark:hover:bg-[#192820] transition-colors min-h-[48px] disabled:opacity-60"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>{isHi ? 'डेमो OTP जनरेट करें' : 'Generate Demo OTP'}</span>
+                      </button>
+                    </form>
+                  ) : (
+                    <form onSubmit={(e) => void handleVerifyDemoOtp(e)} className="space-y-3">
+                      <div className="rounded-2xl border border-[#1F4E3D]/30 dark:border-[#9BB39E]/30 bg-[#EBF0EA] dark:bg-[#192820] p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
+                          <span>
+                            {isHi ? 'डेमो OTP (ईमेल नहीं भेजा गया)' : 'DEMO OTP (No Email Sent)'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono-tabular">
+                            <Clock className="w-3.5 h-3.5" />
+                            {demoSecondsLeft > 0
+                              ? formatCountdown(demoSecondsLeft)
+                              : isHi
+                              ? 'समाप्त'
+                              : 'Expired'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span
+                            data-testid="demo-otp-code"
+                            className="font-mono-tabular text-2xl font-bold tracking-[0.25em] text-[#123524] dark:text-[#F3EFE6] select-all"
+                          >
+                            {demoChallenge.demoOtp}
+                          </span>
+                          <span
+                            data-testid="demo-otp-attempts"
+                            className="text-[11px] font-medium text-[#526057] dark:text-[#B9C5BD]"
+                          >
+                            {isHi
+                              ? `${demoAttemptsRemaining} प्रयास शेष`
+                              : `${demoAttemptsRemaining} attempts left`}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD]">
+                          {isHi
+                            ? `${demoChallenge.email} के लिए जारी किया गया`
+                            : `Generated for ${demoChallenge.email}`}
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="demo-otp-verify-input"
+                          className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1"
+                        >
+                          {isHi ? '6-अंकीय डेमो OTP दर्ज करें' : 'Enter 6-digit Demo OTP'}
+                        </label>
+                        <input
+                          id="demo-otp-verify-input"
+                          data-testid="demo-otp-input"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          required
+                          value={demoOtpInput}
+                          onChange={(e) => setDemoOtpInput(e.target.value.replace(/\D+/g, '').slice(0, 6))}
+                          placeholder="123456"
+                          className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2.5 text-base font-mono-tabular tracking-[0.25em] text-[#1D2923] dark:text-[#F3EFE6] focus:outline-none focus:ring-2 focus:ring-[#1F4E3D] min-h-[48px]"
+                        />
+                      </div>
+
+                      {info && !error && (
+                        <div className="rounded-xl bg-[#EBF0EA] dark:bg-[#223028] p-3 text-xs text-[#1F4E3D] dark:text-[#D9E5DC]">
+                          {info}
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        data-testid="demo-otp-verify-btn"
+                        disabled={busy || demoSecondsLeft <= 0 || demoAttemptsRemaining <= 0}
+                        className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-3 text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] transition-colors min-h-[48px] disabled:opacity-60"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>{isHi ? 'डेमो OTP सत्यापित करें' : 'Verify Demo OTP'}</span>
+                      </button>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <button
+                          type="button"
+                          data-testid="demo-otp-regenerate-btn"
+                          disabled={busy}
+                          onClick={() => void handleRequestDemoOtp()}
+                          className="inline-flex items-center gap-1.5 font-medium text-[#1F4E3D] dark:text-[#9BB39E] hover:underline min-h-[40px]"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{isHi ? 'नया डेमो OTP बनाएँ' : 'New Demo OTP'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setDemoChallenge(null);
+                            setDemoOtpInput('');
+                            setError(null);
+                            setInfo(null);
+                          }}
+                          className="text-[#526057] dark:text-[#B9C5BD] hover:underline min-h-[40px]"
+                        >
+                          {isHi ? 'ईमेल बदलें' : 'Change Email'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              </details>
             </div>
           )}
 

@@ -28,6 +28,7 @@ import {
   insertDemoPlantRow,
   isDemoAuthUser,
   readDemoPlantRows,
+  restoreDemoSessionIfSaved,
   saveDemoProfileCaretaker,
   saveDemoProfileOwnerName,
   signOutDemoSession,
@@ -1003,8 +1004,15 @@ export function useSupabasePlantify() {
       if (activeDemo) {
         void loadSessionData(activeDemo);
       } else {
-        setAuthReady(true);
-        setUser(null);
+        void restoreDemoSessionIfSaved().then((restored) => {
+          if (!mounted) return;
+          if (restored) {
+            void loadSessionData(restored);
+          } else {
+            setAuthReady(true);
+            setUser(null);
+          }
+        });
       }
       return () => {
         mounted = false;
@@ -1029,7 +1037,13 @@ export function useSupabasePlantify() {
           8000,
           'Checking your session timed out. Please try again.',
         );
-        await loadSessionData(data.user ?? null);
+        if (data.user) {
+          await loadSessionData(data.user);
+          return;
+        }
+        const restoredDemo = await restoreDemoSessionIfSaved();
+        if (!mounted) return;
+        await loadSessionData(restoredDemo ?? null);
       } catch (err) {
         if (mounted) {
           setAuthReady(true);

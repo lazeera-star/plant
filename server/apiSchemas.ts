@@ -369,6 +369,15 @@ export const demoOtpVerifyBodySchema = z
   })
   .strict();
 
+export const demoSessionBodySchema = z
+  .object({
+    mode: z.enum(['login', 'signup']).optional().default('login'),
+    identifier: z.string().trim().max(254).optional(),
+    email: z.string().trim().max(254).optional(),
+    displayName: z.string().trim().max(100).optional(),
+  })
+  .strict();
+
 export const redeemInviteBodySchema = z
   .object({
     inviteCode: z.string().trim().min(4).max(64),

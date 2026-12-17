@@ -358,6 +358,138 @@ export function verifyDemoSessionToken(
   }
 }
 
+function slugifyDemoHandle(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, '')
+    .replace(/[^a-z0-9._-]+/g, '.')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 48);
+  return cleaned || 'gardener';
+}
+
+export function resolveDemoIdentity(params: {
+  mode?: 'login' | 'signup';
+  identifier?: string;
+  email?: string;
+  displayName?: string;
+}): { normalizedEmail: string; displayName: string } {
+  const mode = params.mode === 'signup' ? 'signup' : 'login';
+  const rawIdentifier = sanitizeText(params.identifier || params.email || '', 254);
+  const cleanName = sanitizeText(params.displayName || '', 100);
+
+  if (mode === 'signup' && !cleanName) {
+    throw new DemoOtpError(
+      400,
+      'DEMO_NAME_REQUIRED',
+      'Please enter a display name to create a demo account.',
+    );
+  }
+
+  if (!rawIdentifier && !cleanName) {
+    throw new DemoOtpError(
+      400,
+      'DEMO_IDENTITY_REQUIRED',
+      'Please pick a demo user or enter a demo name, username, or email.',
+    );
+  }
+
+  let normalizedEmail: string;
+  if (rawIdentifier) {
+    const emailCandidate = normalizeDemoEmail(rawIdentifier);
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailCandidate)) {
+      normalizedEmail = emailCandidate;
+    } else {
+      normalizedEmail = `${slugifyDemoHandle(rawIdentifier)}@plantify.local`;
+    }
+  } else {
+    normalizedEmail = `${slugifyDemoHandle(cleanName)}.demo@plantify.local`;
+  }
+
+  const fallbackName = normalizedEmail
+    .split('@')[0]
+    .replace(/[._-]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+    .trim();
+
+  return {
+    normalizedEmail,
+    displayName: cleanName || fallbackName || 'Gardener',
+  };
+}
+
+export function createInstantDemoSession(params: {
+  mode?: 'login' | 'signup';
+  identifier?: string;
+  email?: string;
+  displayName?: string;
+  nowMs?: number;
+}): {
+  token: string;
+  expiresInSeconds: number;
+  isExistingUser: boolean;
+  demoMode: true;
+  user: {
+    id: string;
+    email: string;
+    displayName: string;
+    isDemo: true;
+  };
+} {
+  if (!isDemoOtpEnabled()) {
+    throw new DemoOtpError(
+      403,
+      'DEMO_MODE_DISABLED',
+      'Demo mode is disabled. Please use real email or password authentication.',
+    );
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const { normalizedEmail, displayName } = resolveDemoIdentity(params);
+  const existingRecord = demoUserRegistry.get(normalizedEmail, nowMs);
+  const nowIso = new Date(nowMs).toISOString();
+  const uid = existingRecord?.uid || deriveDemoUserId(normalizedEmail);
+  const resolvedDisplayName =
+    sanitizeText(params.displayName || '', 100) || existingRecord?.displayName || displayName;
+
+  demoUserRegistry.set(normalizedEmail, {
+    uid,
+    email: normalizedEmail,
+    displayName: resolvedDisplayName,
+    createdAt: existingRecord?.createdAt || nowIso,
+    lastLoginAt: nowIso,
+  });
+
+  const iat = Math.floor(nowMs / 1000);
+  const exp = iat + DEMO_SESSION_TTL_SECONDS;
+  const claims: DemoSessionTokenClaims = {
+    uid,
+    email: normalizedEmail,
+    displayName: resolvedDisplayName,
+    mode: 'demo',
+    jti: crypto.randomBytes(8).toString('hex'),
+    iat,
+    exp,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  const sig = signDemoTokenPayload(payloadB64);
+
+  return {
+    token: `${DEMO_TOKEN_PREFIX}${payloadB64}.${sig}`,
+    expiresInSeconds: DEMO_SESSION_TTL_SECONDS,
+    isExistingUser: Boolean(existingRecord),
+    demoMode: true,
+    user: {
+      id: uid,
+      email: normalizedEmail,
+      displayName: resolvedDisplayName,
+      isDemo: true,
+    },
+  };
+}
+
 export function resetDemoOtpStateForTests(): void {
   demoOtpChallenges.clear();
   demoUserRegistry.clear();

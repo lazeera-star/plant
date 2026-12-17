@@ -330,9 +330,13 @@ describe('Fix 3: In-Place Fixed-Size 3D Card Flip, Zero Layout Animations, Keybo
     expect(cardSource).toContain('frontEl.inert = flipped');
     expect(cardSource).toContain('backEl.inert = !flipped');
 
-    // CSS rotateY(180deg), backface-visibility: hidden, and prefers-reduced-motion support
+    // CSS rotateY(180deg), backface-visibility: hidden, in-place inset: 0 override, and prefers-reduced-motion support
     expect(cssSource).toContain('transform: rotateY(180deg)');
     expect(cssSource).toContain('backface-visibility: hidden');
+    expect(cssSource).toContain('.stamp-card-perforated.stamp-face-preserve');
+    expect(cssSource).toContain('position: absolute;');
+    expect(cssSource).toContain('inset: 0;');
+    expect(cssSource).toContain('.stamp-card-interactive[data-flipped="true"]');
     expect(cssSource).toContain('@media (prefers-reduced-motion: reduce)');
     expect(cssSource).toContain('[data-reduced-motion="true"]');
   });

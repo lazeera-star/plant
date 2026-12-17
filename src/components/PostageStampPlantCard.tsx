@@ -429,6 +429,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
       onDragEnd={() => onDragEndPlant?.()}
       onKeyDown={handleCardKeyDown}
       data-testid={`plant-stamp-card-${plant.id}`}
+      data-flipped={flipped ? 'true' : 'false'}
       className="group/card stamp-card-interactive stamp-flip-scene relative h-[536px] min-[375px]:h-[516px] sm:h-[468px] w-full"
     >
       <div

@@ -286,6 +286,16 @@ export function getQuickCareOptionsForPlant(params: {
   });
 }
 
+export function toggleQuickCareSelection(
+  current: QuickLogCareType[],
+  target: QuickLogCareType,
+): QuickLogCareType[] {
+  if (current.includes(target)) {
+    return current.filter((item) => item !== target);
+  }
+  return [...current, target];
+}
+
 export function buildQuickCareTaskForToday(params: {
   plant: Plant;
   displayName: string;
@@ -453,7 +463,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [dropHoverRoom, setDropHoverRoom] = useState<string | null>(null);
   const [roomMovedNotice, setRoomMovedNotice] = useState<string | null>(null);
   const [quickLogOpen, setQuickLogOpen] = useState(false);
-  const [quickLogType, setQuickLogType] = useState<QuickLogCareType>('watering');
+  const [quickLogTypes, setQuickLogTypes] = useState<QuickLogCareType[]>(['watering']);
   const [quickLogPlantId, setQuickLogPlantId] = useState<string>('');
   const [quickLogNote, setQuickLogNote] = useState<string>('');
   const [quickLogBusy, setQuickLogBusy] = useState(false);
@@ -630,11 +640,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         today,
         language,
       });
-      const firstDue = nextOptions.find((opt) => opt.dueNow && !opt.loggedToday);
-      if (firstDue) {
-        setQuickLogType(firstDue.taskType);
+      const dueUnlogged = nextOptions
+        .filter((opt) => opt.dueNow && !opt.loggedToday)
+        .map((opt) => opt.taskType);
+      if (dueUnlogged.length > 0) {
+        setQuickLogTypes(dueUnlogged);
+      } else if (quickLogTypes.length === 0) {
+        setQuickLogTypes([nextOptions[0]?.taskType || 'watering']);
       }
     }
+  };
+
+  const handleToggleQuickLogType = (taskType: QuickLogCareType) => {
+    setQuickLogError(null);
+    setQuickLogTypes((prev) => toggleQuickCareSelection(prev, taskType));
   };
 
   const openQuickLogSheet = (defaultType?: QuickLogCareType) => {
@@ -647,7 +666,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setQuickLogPlantId(nextPlantId);
 
     if (defaultType) {
-      setQuickLogType(defaultType);
+      setQuickLogTypes([defaultType]);
     } else {
       const targetPlant = plants.find((p) => p.id === nextPlantId) || plants[0];
       const nextOptions = getQuickCareOptionsForPlant({
@@ -659,7 +678,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         today,
         language,
       });
-      setQuickLogType(nextOptions[0]?.taskType || 'watering');
+      const dueUnlogged = nextOptions
+        .filter((opt) => opt.dueNow && !opt.loggedToday)
+        .map((opt) => opt.taskType);
+      setQuickLogTypes(
+        dueUnlogged.length > 0 ? dueUnlogged : [nextOptions[0]?.taskType || 'watering'],
+      );
     }
     setQuickLogOpen(true);
   };
@@ -669,6 +693,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     if (!selectedPlant) {
       setQuickLogError(
         isHi ? 'कृपया पहले एक पौधा चुनें।' : 'Please choose a plant first.',
+      );
+      return;
+    }
+    if (quickLogTypes.length === 0) {
+      setQuickLogError(
+        isHi
+          ? 'कृपया दर्ज करने के लिए कम से कम एक देखभाल चुनें।'
+          : 'Please select at least one care need to log.',
       );
       return;
     }
@@ -682,19 +714,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setQuickLogBusy(true);
     setQuickLogError(null);
     try {
-      if (quickLogType === 'watering') {
-        await onWaterPlantWithStamp(selectedPlant.id, displayName);
-      } else {
-        const careTask = buildQuickCareTaskForToday({
-          plant: selectedPlant,
-          displayName,
-          taskType: quickLogType,
-          today,
-          existingTasks: tasks,
-          careProfile: careProfiles[selectedPlant.id],
-          customNote: quickLogNote,
-        });
-        await onCompleteTask(careTask);
+      for (const careType of quickLogTypes) {
+        if (careType === 'watering') {
+          await onWaterPlantWithStamp(selectedPlant.id, displayName);
+        } else {
+          const careTask = buildQuickCareTaskForToday({
+            plant: selectedPlant,
+            displayName,
+            taskType: careType,
+            today,
+            existingTasks: tasks,
+            careProfile: careProfiles[selectedPlant.id],
+            customNote: quickLogNote,
+          });
+          await onCompleteTask(careTask);
+        }
       }
       setQuickLogNote('');
       setQuickLogOpen(false);
@@ -1762,7 +1796,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               data-testid="dashboard-quick-log-submit-btn"
-              disabled={quickLogBusy || !quickLogPlantId}
+              disabled={quickLogBusy || !quickLogPlantId || quickLogTypes.length === 0}
               onClick={() => void handleSubmitQuickLog()}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#123524] px-4 py-3 text-sm font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] disabled:opacity-55 min-h-[48px] transition-colors"
             >
@@ -1770,22 +1804,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
               ) : (
                 (() => {
+                  const primaryType = quickLogTypes[0] || 'watering';
                   const CareIcon =
-                    quickLogType === 'watering'
+                    quickLogTypes.length > 1
+                      ? CheckCircle2
+                      : primaryType === 'watering'
                       ? Droplets
-                      : quickLogType === 'fertilizing'
+                      : primaryType === 'fertilizing'
                       ? Sprout
-                      : quickLogType === 'misting'
+                      : primaryType === 'misting'
                       ? Wind
-                      : quickLogType === 'pruning'
+                      : primaryType === 'pruning'
                       ? Scissors
-                      : quickLogType === 'pest_inspection'
+                      : primaryType === 'pest_inspection'
                       ? Bug
-                      : quickLogType === 'soil_inspection'
+                      : primaryType === 'soil_inspection'
                       ? Layers
-                      : quickLogType === 'leaf_cleaning'
+                      : primaryType === 'leaf_cleaning'
                       ? Sparkles
-                      : quickLogType === 'sunlight_adjustment'
+                      : primaryType === 'sunlight_adjustment'
                       ? Sun
                       : Flower2;
                   return <CareIcon className="w-4 h-4 shrink-0" aria-hidden="true" />;
@@ -1796,9 +1833,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   ? isHi
                     ? 'सहेजा जा रहा है...'
                     : 'Saving...'
+                  : quickLogTypes.length === 0
+                  ? isHi
+                    ? 'देखभाल चुनें'
+                    : 'Select Care Needs'
+                  : quickLogTypes.length === 1
+                  ? isHi
+                    ? `आज की ${t(`taskTypes.${quickLogTypes[0]}`)} दर्ज करें`
+                    : `Log ${t(`taskTypes.${quickLogTypes[0]}`)} for Today`
                   : isHi
-                  ? `आज की ${t(`taskTypes.${quickLogType}`)} दर्ज करें`
-                  : `Log ${t(`taskTypes.${quickLogType}`)} for Today`}
+                  ? `आज की ${quickLogTypes.length} देखभाल दर्ज करें`
+                  : `Log ${quickLogTypes.length} Care Needs for Today`}
               </span>
             </button>
           ) : undefined
@@ -1893,26 +1938,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             </div>
 
-            {/* Step 2: Plant-Specific Care Need List */}
+            {/* Step 2: Plant-Specific Multi-Select Care Needs List */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-[#526057] dark:text-[#B9C5BD]">
-                  {isHi ? '2. पौधे की आवश्यकता चुनें' : '2. Choose care need'}
+                  {isHi
+                    ? '2. पौधे की आवश्यकताएँ चुनें (एक या अधिक)'
+                    : '2. Choose care needs (select one or more)'}
                 </p>
-                {selectedQuickLogPlant && (
-                  <span className="text-[11px] text-[#526057] dark:text-[#9BB39E] truncate max-w-[55%]">
-                    {isHi ? 'पौधे के अनुसार क्रमबद्ध' : 'Tailored to plant'}
-                  </span>
-                )}
+                <span
+                  data-testid="quick-log-selected-count"
+                  className="text-[11px] font-semibold text-[#123524] dark:text-[#A9CBB2] shrink-0"
+                >
+                  {isHi
+                    ? `${quickLogTypes.length} चयनित`
+                    : `${quickLogTypes.length} selected`}
+                </span>
               </div>
               <div
-                role="radiogroup"
+                role="group"
                 data-testid="quick-log-type-group"
-                aria-label={isHi ? 'पौधे की देखभाल की आवश्यकता' : 'Plant care need'}
+                aria-label={isHi ? 'पौधे की देखभाल की आवश्यकताएँ' : 'Plant care needs'}
                 className="max-h-56 overflow-y-auto rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#111714] divide-y divide-[#E4DDD0]/70 dark:divide-[#2A3830]"
               >
                 {quickCareOptions.map((option) => {
-                  const selected = quickLogType === option.taskType;
+                  const selected = quickLogTypes.includes(option.taskType);
                   const CareIcon =
                     option.taskType === 'watering'
                       ? Droplets
@@ -1936,10 +1986,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <button
                       key={option.taskType}
                       type="button"
-                      role="radio"
+                      role="checkbox"
                       aria-checked={selected}
                       data-testid={`quick-log-type-${option.taskType}`}
-                      onClick={() => setQuickLogType(option.taskType)}
+                      onClick={() => handleToggleQuickLogType(option.taskType)}
                       className={`w-full min-h-[52px] px-3.5 py-2.5 text-left flex items-center gap-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#123524] ${
                         selected
                           ? 'bg-[#EBF0EA] dark:bg-[#223028] text-[#123524] dark:text-[#F3EFE6]'
@@ -1978,7 +2028,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </span>
                       <span
                         aria-hidden="true"
-                        className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                        className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
                           selected
                             ? 'bg-[#123524] text-[#F7F3E8] dark:bg-[#9BB39E] dark:text-[#111714]'
                             : 'border border-[#CBD5BC] dark:border-[#2A3830] text-transparent'

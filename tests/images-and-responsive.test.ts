@@ -23,7 +23,13 @@ import {
   DashboardView,
   buildQuickCareTaskForToday,
   getQuickCareOptionsForPlant,
+  toggleQuickCareSelection,
 } from '../src/components/DashboardView.tsx';
+import {
+  DailyPlannerView,
+  findNextSuitableFreeSlotIn14Days,
+  resolveWeatherAdjustmentTask,
+} from '../src/components/DailyPlannerView.tsx';
 import { PlantCatalogBrowser } from '../src/components/PlantCatalogBrowser.tsx';
 import { PlantProfileView } from '../src/components/PlantProfileView.tsx';
 import { SelectableListMenu } from '../src/components/SelectableListMenu.tsx';
@@ -37,7 +43,7 @@ import {
   lookupBackfilledCatalogImage,
   resolvePlantImage,
 } from '../src/lib/plantImageResolver.ts';
-import type { Plant, PlantCatalogItem } from '../src/types.ts';
+import type { Plant, PlantCatalogItem, UserSchedule, WeatherAdjustmentRecord } from '../src/types.ts';
 
 afterEach(() => {
   clearClientPlantImageCache();
@@ -516,7 +522,8 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     expect(appSource).toContain('min-h-[100dvh]');
     expect(appSource).toContain('max-w-7xl');
     expect(appSource).toContain('px-3 sm:px-5 lg:px-8');
-    expect(appSource).toContain('data-testid="mobile-header-greeting"');
+    expect(appSource).not.toContain('data-testid="mobile-header-greeting"');
+    expect(appSource).not.toContain('Good evening');
     expect(appSource).toContain('px-safe');
 
     const catalogSource = readProjectFile('src/components/PlantCatalogBrowser.tsx');
@@ -912,6 +919,11 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     expect(bgSource).toContain('RoomEnvironment');
     expect(bgSource).toContain('detectSoftwareWebGL');
     expect(bgSource).toContain('renderer.dispose()');
+    expect(bgSource).toContain('new THREE.Timer()');
+    expect(bgSource).toContain('timer.update(timestamp)');
+    expect(bgSource).toContain('timer.getElapsed()');
+    expect(bgSource).toContain('timer.dispose()');
+    expect(bgSource).not.toContain('THREE.Clock');
     expect(bgSource).not.toMatch(/(?<!sm:)min-w-\[2[0-9]{2}px\]/);
 
     const appSource = readProjectFile('src/App.tsx');
@@ -1034,6 +1046,18 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     expect(aloeOptions[0]?.taskType).toBe('pest_inspection');
     expect(aloeOptions[0]?.dueNow).toBe(true);
 
+    // Multi-select toggle adds/removes multiple plant needs (watering, fertilizing, misting, pruning)
+    let selectedNeeds = toggleQuickCareSelection(['watering'], 'fertilizing');
+    selectedNeeds = toggleQuickCareSelection(selectedNeeds, 'misting');
+    selectedNeeds = toggleQuickCareSelection(selectedNeeds, 'pruning');
+    expect(selectedNeeds).toEqual(['watering', 'fertilizing', 'misting', 'pruning']);
+    selectedNeeds = toggleQuickCareSelection(selectedNeeds, 'misting');
+    expect(selectedNeeds).toEqual(['watering', 'fertilizing', 'pruning']);
+
+    const dashboardSource = readProjectFile('src/components/DashboardView.tsx');
+    expect(dashboardSource).toContain('role="checkbox"');
+    expect(dashboardSource).toContain('data-testid="quick-log-selected-count"');
+
     const dashboardHtml = renderToStaticMarkup(
       React.createElement(
         I18nextProvider,
@@ -1061,6 +1085,138 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     );
     expect(dashboardHtml).toContain('data-testid="dashboard-quick-log-btn"');
     expect(dashboardHtml).toContain('Log Care');
+  });
+
+  it('prompts the owner on Weather Auto-Adjustments and finds the next suitable free slot in the 14-day schedule', () => {
+    const sampleSchedule: UserSchedule = {
+      ownerId: 'u-1',
+      timezone: 'Asia/Kolkata',
+      reminderMethod: 'in_app',
+      weekday: {
+        wakeUpTime: '06:30',
+        sleepTime: '22:30',
+        workStartTime: '09:30',
+        workEndTime: '18:00',
+        lunchStartTime: '13:00',
+        lunchEndTime: '14:00',
+        preferredCareStart: '07:00',
+        preferredCareEnd: '08:30',
+        freePeriods: [
+          { id: 'f-morning', slotType: 'free', startTime: '07:00', endTime: '08:30', label: 'Morning Free' },
+          { id: 'f-evening', slotType: 'free', startTime: '18:30', endTime: '20:00', label: 'Evening Free' },
+        ],
+        busyPeriods: [],
+      },
+      weekend: {
+        wakeUpTime: '07:30',
+        sleepTime: '23:00',
+        workStartTime: '10:00',
+        workEndTime: '12:00',
+        lunchStartTime: '13:30',
+        lunchEndTime: '14:30',
+        preferredCareStart: '08:00',
+        preferredCareEnd: '10:00',
+        freePeriods: [
+          { id: 'w-morning', slotType: 'free', startTime: '08:00', endTime: '10:00', label: 'Weekend Morning' },
+        ],
+        busyPeriods: [],
+      },
+      unavailableDays: [5], // Friday unavailable (2026-12-18 is Friday)
+    };
+
+    // 1. When evening free window is still ahead today, reschedules to later today
+    const laterToday = findNextSuitableFreeSlotIn14Days({
+      schedule: sampleSchedule,
+      today: '2026-12-17', // Thursday
+      currentDate: '2026-12-17',
+      currentTime: '07:30',
+      currentTimeHHMM: '10:00',
+      taskType: 'watering',
+    });
+    expect(laterToday.scheduledDate).toBe('2026-12-17');
+    expect(laterToday.recommendedTime).toBe('18:30');
+    expect(laterToday.daysAhead).toBe(0);
+
+    // 2. When no slots remain today and Friday (unavailableDays: [5]) is blocked, skips to Saturday
+    const nextFreeDay = findNextSuitableFreeSlotIn14Days({
+      schedule: sampleSchedule,
+      today: '2026-12-17', // Thursday
+      currentDate: '2026-12-17',
+      currentTime: '19:00',
+      currentTimeHHMM: '20:30',
+      taskType: 'watering',
+    });
+    expect(nextFreeDay.scheduledDate).toBe('2026-12-19'); // Saturday
+    expect(nextFreeDay.daysAhead).toBe(2);
+
+    const weatherAdj: WeatherAdjustmentRecord = {
+      id: 'adj-heat-1',
+      ownerId: 'u-1',
+      plantId: 'pl-tulsi',
+      plantName: 'Tulsi',
+      taskType: 'watering',
+      action: 'advanced',
+      originalDate: '2026-12-18',
+      adjustedDate: '2026-12-17',
+      reason: 'High heat forecast — moved watering earlier to prevent wilting.',
+    };
+
+    const resolvedTask = resolveWeatherAdjustmentTask({
+      adjustment: weatherAdj,
+      tasks: [],
+      plants: [],
+    });
+    expect(resolvedTask.plantId).toBe('pl-tulsi');
+    expect(resolvedTask.taskType).toBe('watering');
+    expect(resolvedTask.scheduledDate).toBe('2026-12-17');
+
+    // Renders active owner check-in prompt ("Did you do this?", "Yes, done", "Not yet — reschedule")
+    const plannerWithAdjHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nextProvider,
+        { i18n },
+        React.createElement(DailyPlannerView, {
+          language: 'en',
+          tasks: [resolvedTask],
+          plants: [],
+          schedule: sampleSchedule,
+          weatherAdjustments: [weatherAdj],
+          scheduleBanner: null,
+          onDismissBanner: () => {},
+          onCompleteTask: async () => {},
+          onSkipTask: async () => {},
+          onRescheduleTask: async () => {},
+          onViewPlant: () => {},
+        }),
+      ),
+    );
+    expect(plannerWithAdjHtml).toContain('Did you do this?');
+    expect(plannerWithAdjHtml).toContain('Yes, done');
+    expect(plannerWithAdjHtml).toContain('Not yet — reschedule');
+    expect(plannerWithAdjHtml).toContain('data-testid="weather-adj-done-adj-heat-1"');
+    expect(plannerWithAdjHtml).toContain('data-testid="weather-adj-reschedule-adj-heat-1"');
+
+    // Keeps clean empty state when no active/pending weather recommendations exist
+    const plannerEmptyHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nextProvider,
+        { i18n },
+        React.createElement(DailyPlannerView, {
+          language: 'en',
+          tasks: [],
+          plants: [],
+          schedule: sampleSchedule,
+          weatherAdjustments: [],
+          scheduleBanner: null,
+          onDismissBanner: () => {},
+          onCompleteTask: async () => {},
+          onSkipTask: async () => {},
+          onRescheduleTask: async () => {},
+          onViewPlant: () => {},
+        }),
+      ),
+    );
+    expect(plannerEmptyHtml).toContain('No weather-triggered watering shifts right now.');
   });
 });
 

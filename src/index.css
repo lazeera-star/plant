@@ -198,15 +198,21 @@
 }
 
 @media (hover: hover) {
-  .stamp-card-interactive:hover {
+  .stamp-card-interactive:not([data-flipped="true"]):hover {
     transform: translate3d(0, -6px, 0);
     filter: drop-shadow(0 16px 24px rgba(18, 53, 36, 0.2));
     z-index: 10;
   }
 }
 
+.stamp-card-interactive[data-flipped="true"],
+.stamp-card-interactive[data-flipped="true"]:hover,
+.stamp-card-interactive[data-flipped="true"]:focus-within {
+  transform: none;
+  z-index: 10;
+}
+
 .stamp-card-interactive:focus-within {
-  transform: translate3d(0, -4px, 0);
   filter: drop-shadow(0 14px 20px rgba(18, 53, 36, 0.17));
   z-index: 10;
 }
@@ -384,6 +390,7 @@ html.dark .plant-card-elevate-subtle {
   width: 100%;
   height: 100%;
   transform-style: preserve-3d;
+  transform-origin: center center;
   transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
@@ -392,17 +399,34 @@ html.dark .plant-card-elevate-subtle {
   transform: rotateY(180deg);
 }
 
+/* Explicitly override .stamp-card-perforated's position: relative so front and back faces
+   always stay stacked at the exact same coordinates (inset: 0) during and after flipping. */
+.stamp-card-perforated.stamp-face-preserve,
 .stamp-face-preserve {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
 
 .stamp-face-front {
   transform: rotateY(0deg);
+  z-index: 2;
 }
 
 .stamp-face-back {
   transform: rotateY(180deg);
+  z-index: 1;
+}
+
+.stamp-flipper[data-flipped="true"] .stamp-face-front {
+  z-index: 1;
+}
+
+.stamp-flipper[data-flipped="true"] .stamp-face-back {
+  z-index: 2;
 }
 
 .stamp-flipper[data-reduced-motion="true"] {

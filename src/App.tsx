@@ -1144,19 +1144,6 @@ export default function App() {
 
   const liveClockHHMM = formatTimeInTimezone(headerNow, data.schedule?.timezone);
   const liveTime12h = formatTime12h(liveClockHHMM, language);
-  const liveHour = Number(liveClockHHMM.split(':')[0] || 9);
-  const mobileGreeting =
-    language === 'hi'
-      ? liveHour < 12
-        ? 'सुप्रभात'
-        : liveHour < 17
-        ? 'नमस्ते'
-        : 'शुभ संध्या'
-      : liveHour < 12
-      ? 'Good morning'
-      : liveHour < 17
-      ? 'Good afternoon'
-      : 'Good evening';
 
   const headerWeatherAlert = evaluateHeaderWeatherAlerts(data.weatherCache, language);
 
@@ -1267,7 +1254,7 @@ export default function App() {
       {/* Main Column */}
       <div className="relative z-10 flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-30 min-h-[56px] lg:h-14 pt-safe px-safe border-b border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/96 dark:bg-[#111714]/96 px-3 sm:px-5 lg:px-8 py-2 lg:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2.5 gap-y-2 sm:gap-3">
-          {/* Compact Mobile Header: Brand + Live 12h Time + Greeting */}
+          {/* Compact Mobile Header: Brand + Live 12h Time */}
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
@@ -1276,21 +1263,16 @@ export default function App() {
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#123524] flex items-center justify-center text-[#F7F3E8] shrink-0">
               <Leaf className="w-4 h-4" />
             </div>
-            <div className="min-w-0 space-y-0.5 leading-snug">
-              <div className="flex items-center gap-1.5">
-                <span className="font-display text-xs sm:text-sm font-bold tracking-tight text-[#123524] dark:text-[#F3EFE6] whitespace-nowrap">
-                  {t('appName')}
-                </span>
-                <span aria-hidden="true" className="text-xs text-[#526057] dark:text-[#9BB39E]">
-                  ·
-                </span>
-                <span className="font-mono-tabular text-[10px] sm:text-[11px] font-semibold text-[#123524] dark:text-[#A9CBB2] whitespace-nowrap">
-                  {liveTime12h}
-                </span>
-              </div>
-              <p data-testid="mobile-header-greeting" className="text-[11px] text-[#526057] dark:text-[#9BB39E] truncate leading-snug">
-                {data.ownerName ? `${mobileGreeting}, ${data.ownerName}` : mobileGreeting}
-              </p>
+            <div className="flex items-center gap-1.5 min-w-0 leading-snug">
+              <span className="font-display text-xs sm:text-sm font-bold tracking-tight text-[#123524] dark:text-[#F3EFE6] whitespace-nowrap">
+                {t('appName')}
+              </span>
+              <span aria-hidden="true" className="text-xs text-[#526057] dark:text-[#9BB39E]">
+                ·
+              </span>
+              <span className="font-mono-tabular text-[10px] sm:text-[11px] font-semibold text-[#123524] dark:text-[#A9CBB2] whitespace-nowrap">
+                {liveTime12h}
+              </span>
             </div>
           </button>
 

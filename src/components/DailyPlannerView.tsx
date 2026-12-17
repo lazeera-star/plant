@@ -22,6 +22,7 @@ import { isUserOwnedPhotoRef } from '../lib/plantPhotoStorage';
 import type { PlantImageCacheMeta } from '../hooks/useSupabasePlantify';
 import { getDisplayCommonName } from '../lib/botanicalPlainLanguage';
 import {
+  addDays,
   formatLocalDate,
   formatTimeInTimezone,
   getAvailableSlotsForDate,
@@ -29,6 +30,7 @@ import {
 import {
   computeSnoozePresets,
   getLocalizedAdjustmentReason,
+  pickSmartFreeTimeSlotForTask,
 } from '../lib/smartWateringEngine';
 import { formatDateTime12h, formatTime12h, formatTimeRange12h } from '../lib/timeFormat';
 import type {
@@ -37,11 +39,158 @@ import type {
   OfflineSyncState,
   Plant,
   SupportedLanguage,
+  TaskType,
   TimeBlock,
   UserSchedule,
   WeatherAdjustmentRecord,
   WeatherCacheEntry,
 } from '../types';
+
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = (hhmm || '08:00').split(':').map((n) => Number(n));
+  return (Number.isFinite(h) ? h : 8) * 60 + (Number.isFinite(m) ? m : 0);
+}
+
+function minutesToHHMM(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(23 * 60 + 55, Math.round(totalMinutes)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export interface RescheduledFreeSlotResult {
+  scheduledDate: string;
+  recommendedTime: string;
+  slotLabel: string;
+  daysAhead: number;
+}
+
+/**
+ * Finds the next suitable free-time slot within the owner's 14-day schedule
+ * when a weather-adjusted care recommendation has not been completed yet.
+ */
+export function findNextSuitableFreeSlotIn14Days(params: {
+  schedule: UserSchedule | null;
+  today: string;
+  currentDate?: string;
+  currentTime?: string;
+  currentTimeHHMM?: string;
+  taskType: TaskType;
+}): RescheduledFreeSlotResult {
+  const { schedule, today, currentDate, currentTime, currentTimeHHMM = '08:00', taskType } = params;
+  const fallbackTime = taskType === 'fertilizing' ? '18:00' : '08:00';
+
+  if (!schedule) {
+    const baseDate = currentDate && currentDate > today ? currentDate : today;
+    return {
+      scheduledDate: addDays(baseDate, 1),
+      recommendedTime: fallbackTime,
+      slotLabel: 'Morning free window',
+      daysAhead: 1,
+    };
+  }
+
+  // First check remaining free-time slots later today (at least 30 min ahead)
+  const nowMin = hhmmToMinutes(currentTimeHHMM);
+  const curMin = currentDate === today && currentTime ? hhmmToMinutes(currentTime) : -1;
+  const minTodayTarget = Math.max(nowMin + 30, curMin + 30);
+  const todaySlots = getAvailableSlotsForDate(schedule, today);
+  for (const slot of todaySlots) {
+    const startMin = hhmmToMinutes(slot.startTime);
+    const endMin = hhmmToMinutes(slot.endTime);
+    const candidateMin = Math.max(startMin, minTodayTarget);
+    if (candidateMin + 10 <= endMin) {
+      const candidateTime = minutesToHHMM(candidateMin);
+      if (!(currentDate === today && currentTime === candidateTime)) {
+        return {
+          scheduledDate: today,
+          recommendedTime: candidateTime,
+          slotLabel: slot.label || 'Today free window',
+          daysAhead: 0,
+        };
+      }
+    }
+  }
+
+  // Otherwise scan the next 1..14 days for the next available free-time slot
+  for (let offset = 1; offset <= 14; offset++) {
+    const candidateDate = addDays(today, offset);
+    const slots = getAvailableSlotsForDate(schedule, candidateDate);
+    if (slots.length === 0) continue;
+
+    const picked = pickSmartFreeTimeSlotForTask({
+      schedule,
+      dateStr: candidateDate,
+      taskType,
+    });
+    if (candidateDate === currentDate && picked.recommendedTime === currentTime) {
+      // Try a second slot on the same day if one exists, otherwise continue scanning
+      const altSlot = slots.find((s) => s.startTime !== currentTime);
+      if (altSlot) {
+        return {
+          scheduledDate: candidateDate,
+          recommendedTime: altSlot.startTime,
+          slotLabel: altSlot.label || 'Free window',
+          daysAhead: offset,
+        };
+      }
+      continue;
+    }
+
+    return {
+      scheduledDate: candidateDate,
+      recommendedTime: picked.recommendedTime,
+      slotLabel: picked.slotLabel,
+      daysAhead: offset,
+    };
+  }
+
+  const fallbackDate = addDays(today, 1);
+  return {
+    scheduledDate: fallbackDate,
+    recommendedTime: fallbackTime,
+    slotLabel: 'Next day window',
+    daysAhead: 1,
+  };
+}
+
+export function resolveWeatherAdjustmentTask(params: {
+  adjustment: WeatherAdjustmentRecord;
+  tasks: CareTask[];
+  plants: Plant[];
+}): CareTask {
+  const { adjustment, tasks, plants } = params;
+  const exact = tasks.find(
+    (tk) => tk.plantId === adjustment.plantId && tk.taskType === adjustment.taskType,
+  );
+  if (exact) return exact;
+
+  const byPlant = tasks.find((tk) => tk.plantId === adjustment.plantId);
+  if (byPlant) return byPlant;
+
+  const matchedPlant = plants.find((p) => p.id === adjustment.plantId);
+  return {
+    id: `weather-adj-task-${adjustment.id}`,
+    ownerId: adjustment.ownerId,
+    plantId: adjustment.plantId,
+    plantName: adjustment.plantName,
+    roomLocation: matchedPlant?.confirmedLocation,
+    taskType: adjustment.taskType,
+    scheduledDate: adjustment.adjustedDate,
+    recommendedTime: adjustment.taskType === 'fertilizing' ? '18:00' : '08:00',
+    estimatedMinutes: 5,
+    instructions: adjustment.reason,
+    priority: 'medium',
+    status: 'pending',
+    needsExternalHelp: false,
+    weatherAdjusted: true,
+    weatherAction: adjustment.action,
+    originalScheduledDate: adjustment.originalDate,
+    adjustmentReason: adjustment.reason,
+    weatherReasonEn: adjustment.reason,
+    weatherReasonHi: adjustment.reasonHi,
+  };
+}
 
 interface DailyPlannerViewProps {
   language?: SupportedLanguage;
@@ -102,6 +251,18 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [busyWeatherAdjId, setBusyWeatherAdjId] = useState<string | null>(null);
+  const [weatherCheckInState, setWeatherCheckInState] = useState<
+    Record<
+      string,
+      {
+        outcome: 'done' | 'rescheduled';
+        scheduledDate?: string;
+        recommendedTime?: string;
+        slotLabel?: string;
+      }
+    >
+  >({});
 
   // Inline Free-Time Window quick editor state
   const [editingWindows, setEditingWindows] = useState(false);
@@ -251,6 +412,79 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
       setActionToast(isHi ? `${label} के लिए यह बार छोड़ा गया।` : `Skipped ${label} for this cycle.`);
     } finally {
       setBusyTaskId(null);
+    }
+  };
+
+  const visibleWeatherAdjustments = useMemo(() => {
+    return weatherAdjustments.filter((adj) => {
+      if (weatherCheckInState[adj.id]) return true;
+      const matched = tasks.find(
+        (tk) => tk.plantId === adj.plantId && tk.taskType === adj.taskType,
+      );
+      return matched ? matched.status !== 'completed' : true;
+    });
+  }, [weatherAdjustments, weatherCheckInState, tasks]);
+
+  const handleWeatherAdjDone = async (adj: WeatherAdjustmentRecord) => {
+    if (busyWeatherAdjId) return;
+    setBusyWeatherAdjId(adj.id);
+    const task = resolveWeatherAdjustmentTask({ adjustment: adj, tasks, plants });
+    const label = getDisplayCommonName(adj.plantName, undefined, language);
+    try {
+      await onCompleteTask(task);
+      setWeatherCheckInState((prev) => ({
+        ...prev,
+        [adj.id]: { outcome: 'done' },
+      }));
+      setActionToast(
+        isHi
+          ? `${label} की देखभाल पूर्ण दर्ज की गई और इतिहास में सहेजी गई।`
+          : `Marked ${label} done and logged it in care history.`,
+      );
+    } finally {
+      setBusyWeatherAdjId(null);
+    }
+  };
+
+  const handleWeatherAdjReschedule = async (adj: WeatherAdjustmentRecord) => {
+    if (busyWeatherAdjId) return;
+    setBusyWeatherAdjId(adj.id);
+    const task = resolveWeatherAdjustmentTask({ adjustment: adj, tasks, plants });
+    const label = getDisplayCommonName(adj.plantName, undefined, language);
+    const currentTimeHHMM = formatTimeInTimezone(now, tz);
+    const nextSlot = findNextSuitableFreeSlotIn14Days({
+      schedule,
+      today,
+      currentDate: task.scheduledDate || adj.adjustedDate,
+      currentTime: task.recommendedTime,
+      currentTimeHHMM,
+      taskType: task.taskType,
+    });
+    const formattedNewTime = formatTime12h(nextSlot.recommendedTime, language);
+    try {
+      await onRescheduleTask(
+        task,
+        nextSlot.scheduledDate,
+        nextSlot.recommendedTime,
+        false,
+        nextSlot.slotLabel,
+      );
+      setWeatherCheckInState((prev) => ({
+        ...prev,
+        [adj.id]: {
+          outcome: 'rescheduled',
+          scheduledDate: nextSlot.scheduledDate,
+          recommendedTime: nextSlot.recommendedTime,
+          slotLabel: nextSlot.slotLabel,
+        },
+      }));
+      setActionToast(
+        isHi
+          ? `${label} को अगले खाली समय (${nextSlot.scheduledDate} · ${formattedNewTime}) पर पुनर्निर्धारित किया गया।`
+          : `Rescheduled ${label} to ${nextSlot.scheduledDate} at ${formattedNewTime}.`,
+      );
+    } finally {
+      setBusyWeatherAdjId(null);
     }
   };
 
@@ -547,32 +781,101 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
           )}
         </section>
 
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-2.5 sm:space-y-3">
+        <section
+          data-testid="weather-auto-adjustments-section"
+          className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-2.5 sm:space-y-3"
+        >
           <h2 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-2">
             <CloudRain className="w-4 h-4 text-[#1F4E3D] dark:text-[#9BB39E]" />
             <span>{isHi ? 'मौसम के अनुसार स्मार्ट बदलाव' : 'Weather Auto-Adjustments'}</span>
           </h2>
-          {weatherAdjustments.length === 0 ? (
+          {visibleWeatherAdjustments.length === 0 ? (
             <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
               {isHi
                 ? 'अभी किसी पौधे के समय में मौसम के कारण बदलाव नहीं हुआ है।'
                 : 'No weather-triggered watering shifts right now.'}
             </p>
           ) : (
-            <div className="space-y-2">
-              {weatherAdjustments.slice(0, 4).map((adj) => {
+            <div className="space-y-2.5">
+              {visibleWeatherAdjustments.slice(0, 4).map((adj) => {
                 const displayPlantName = getDisplayCommonName(adj.plantName, undefined, language);
                 const localizedReason = getLocalizedAdjustmentReason(adj, language);
+                const confirmation = weatherCheckInState[adj.id];
+                const isBusy = busyWeatherAdjId === adj.id;
                 return (
                   <div
                     key={adj.id}
-                    className="text-xs py-1.5 border-b border-[#E4DDD0]/60 dark:border-[#2A3830]/60 last:border-none"
+                    data-testid={`weather-adj-item-${adj.id}`}
+                    className="rounded-xl border border-[#E4DDD0]/80 dark:border-[#2A3830] bg-[#FAF8F3]/75 dark:bg-[#111714]/70 p-2.5 space-y-2 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-                      <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6] min-w-0">{displayPlantName}</span>
-                      <span className="font-mono-tabular text-[#1F4E3D] dark:text-[#9BB39E]">{adj.adjustedDate}</span>
+                      <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6] min-w-0">
+                        {displayPlantName}
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-[#1F4E3D] dark:text-[#9BB39E]">
+                        {confirmation?.outcome === 'rescheduled' && confirmation.scheduledDate
+                          ? `${confirmation.scheduledDate} · ${formatTime12h(confirmation.recommendedTime || '08:00', language)}`
+                          : adj.adjustedDate}
+                      </span>
                     </div>
-                    <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] mt-0.5">{localizedReason}</p>
+                    <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] leading-snug">
+                      {localizedReason}
+                    </p>
+
+                    {confirmation ? (
+                      <div
+                        role="status"
+                        data-testid={`weather-adj-confirmation-${adj.id}`}
+                        className={`rounded-lg px-2.5 py-2 text-[11px] font-medium flex items-start gap-1.5 ${
+                          confirmation.outcome === 'done'
+                            ? 'bg-[#E4EAD9] dark:bg-[#1E3326] text-[#123524] dark:text-[#CFE5D4]'
+                            : 'bg-[#E6F1F5] dark:bg-[#192A33] text-[#1E4B63] dark:text-[#A9D6EC]'
+                        }`}
+                      >
+                        {confirmation.outcome === 'done' ? (
+                          <Check className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                        ) : (
+                          <CalendarIcon className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {confirmation.outcome === 'done'
+                            ? isHi
+                              ? 'पूर्ण दर्ज किया गया और देखभाल इतिहास में सहेजा गया।'
+                              : 'Marked completed and logged in care history.'
+                            : isHi
+                            ? `अगले खाली समय में पुनर्निर्धारित: ${confirmation.scheduledDate} · ${formatTime12h(confirmation.recommendedTime || '08:00', language)}${confirmation.slotLabel ? ` (${confirmation.slotLabel})` : ''}`
+                            : `Rescheduled to next free slot: ${confirmation.scheduledDate} at ${formatTime12h(confirmation.recommendedTime || '08:00', language)}${confirmation.slotLabel ? ` (${confirmation.slotLabel})` : ''}`}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="pt-1 border-t border-[#E4DDD0]/70 dark:border-[#2A3830]/70 space-y-1.5">
+                        <p className="text-[11px] font-semibold text-[#123524] dark:text-[#CFE1D2]">
+                          {isHi ? 'क्या आपने यह पूरा किया?' : 'Did you do this?'}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`weather-adj-done-${adj.id}`}
+                            onClick={() => void handleWeatherAdjDone(adj)}
+                            className="flex-1 min-w-[116px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#123524] px-2.5 py-2 text-[11px] font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] disabled:opacity-55 min-h-[44px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                          >
+                            <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{isHi ? 'हाँ, पूरा किया' : 'Yes, done'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            data-testid={`weather-adj-reschedule-${adj.id}`}
+                            onClick={() => void handleWeatherAdjReschedule(adj)}
+                            className="flex-1 min-w-[144px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#123524]/30 dark:border-[#9BB39E]/35 bg-white dark:bg-[#1A231E] px-2.5 py-2 text-[11px] font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#EBF0EA] dark:hover:bg-[#223028] disabled:opacity-55 min-h-[44px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
+                          >
+                            <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{isHi ? 'अभी नहीं — पुनर्निर्धारित करें' : 'Not yet — reschedule'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

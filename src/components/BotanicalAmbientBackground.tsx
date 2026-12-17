@@ -402,7 +402,8 @@ export function BotanicalAmbientBackground({ theme }: BotanicalAmbientBackground
     let renderBusy = false;
     let renderDirty = false;
     let disposed = false;
-    const clock = new THREE.Clock();
+    const timer = new THREE.Timer();
+    timer.connect(document);
 
     function afterDraw(cb: () => void) {
       if (disposed) return;
@@ -471,12 +472,13 @@ export function BotanicalAmbientBackground({ theme }: BotanicalAmbientBackground
       });
     }
 
-    function tick() {
+    function tick(timestamp?: number) {
       if (disposed || prefersReducedMotion || document.hidden) return;
-      const elapsed = clock.getElapsedTime();
+      timer.update(timestamp);
+      const elapsed = timer.getElapsed();
       updateSceneTransforms(elapsed);
       renderer.render(scene, camera);
-      if (isSoftwareGl) afterDraw(tick);
+      if (isSoftwareGl) afterDraw(() => tick());
       else frameId = window.requestAnimationFrame(tick);
     }
 
@@ -488,7 +490,7 @@ export function BotanicalAmbientBackground({ theme }: BotanicalAmbientBackground
         updateSceneTransforms(0.4);
         requestRender();
       } else {
-        clock.start();
+        timer.reset();
         tick();
       }
     }
@@ -543,7 +545,6 @@ export function BotanicalAmbientBackground({ theme }: BotanicalAmbientBackground
       if (document.hidden) {
         window.cancelAnimationFrame(frameId);
         window.clearTimeout(frameId);
-        clock.stop();
       } else {
         startOrDrawStatic();
       }
@@ -561,6 +562,7 @@ export function BotanicalAmbientBackground({ theme }: BotanicalAmbientBackground
       applyThemeRef.current = null;
       window.cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
+      timer.dispose();
       resizeObserver?.disconnect();
       window.removeEventListener('resize', handleWindowResize);
       document.removeEventListener('visibilitychange', handleVisibilityChange);

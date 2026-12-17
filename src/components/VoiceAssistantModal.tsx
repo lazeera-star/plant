@@ -345,16 +345,22 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
         </div>
 
         {/* Starter Beginner Questions */}
-        <div className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-1">
+        <div
+          role="list"
+          aria-label={t('voice.assistantTitle')}
+          className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] divide-y divide-[#E4DDD0]/70 dark:divide-[#2A3830] overflow-hidden"
+        >
           {starterQuestions.map((prompt) => (
             <button
               key={prompt}
               type="button"
+              role="listitem"
               disabled={loading}
               onClick={() => void askAndSpeak(prompt)}
-              className="shrink-0 sm:shrink rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:border-[#1F4E3D] transition-colors min-h-[40px]"
+              className="w-full text-left px-3.5 py-2.5 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:bg-white dark:hover:bg-[#1A231E] transition-colors disabled:opacity-50 min-h-[44px] flex items-center justify-between gap-2"
             >
-              {prompt}
+              <span className="leading-snug">{prompt}</span>
+              <Send className="w-3.5 h-3.5 shrink-0 text-[#526057] dark:text-[#9BB39E]" aria-hidden="true" />
             </button>
           ))}
         </div>
@@ -407,7 +413,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
               <button
                 type="button"
                 onClick={() => void askAndSpeak(question)}
-                className="rounded-lg border border-[#D97706]/40 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold min-h-[40px]"
+                className="rounded-lg border border-[#D97706]/40 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold min-h-[44px]"
               >
                 {language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}
               </button>
@@ -444,7 +450,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
                       pauseSpeaking();
                       setPlaybackState('paused');
                     }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px] sm:min-h-[36px]"
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px] lg:min-h-[36px]"
                   >
                     <Pause className="w-3.5 h-3.5" />
                     <span>{language === 'hi' ? 'रोकें' : 'Pause'}</span>
@@ -460,7 +466,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
                         playAnswerAudio(answer);
                       }
                     }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px] sm:min-h-[36px]"
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px] lg:min-h-[36px]"
                   >
                     <Play className="w-3.5 h-3.5" />
                     <span>
@@ -480,7 +486,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
                       stopSpeaking();
                       setPlaybackState('idle');
                     }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] px-3.5 py-2 text-xs font-semibold text-[#C26A4A] min-h-[44px] sm:min-h-[36px]"
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] px-3.5 py-2 text-xs font-semibold text-[#C26A4A] min-h-[44px] lg:min-h-[36px]"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     <span>{t('voice.stopSpeaking')}</span>

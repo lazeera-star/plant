@@ -20,7 +20,7 @@ export const WeeklyRecapCard: React.FC<WeeklyRecapCardProps> = ({
     <section
       aria-label={isHi ? 'साप्ताहिक बगीचा सारांश' : 'Weekly garden recap'}
       data-testid="weekly-recap-card"
-      className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-3.5"
+      className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-3 sm:space-y-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -34,8 +34,8 @@ export const WeeklyRecapCard: React.FC<WeeklyRecapCardProps> = ({
         </span>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-        <div className="rounded-xl bg-[#F7F3E8] dark:bg-[#111714] p-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+        <div className="rounded-xl bg-[#F7F3E8] dark:bg-[#111714] p-2.5 sm:p-3">
           <p className="text-[11px] text-[#526057] dark:text-[#9BB39E] inline-flex items-center gap-1">
             <Sparkles className="w-3.5 h-3.5 text-[#123524] dark:text-[#A9CBB2]" aria-hidden="true" />
             <span>{isHi ? 'अर्जित XP' : 'XP earned'}</span>

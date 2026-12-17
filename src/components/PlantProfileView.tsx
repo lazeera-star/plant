@@ -6,7 +6,9 @@ import {
   Calendar,
   CheckCircle2,
   ExternalLink,
+  Heart,
   HeartPulse,
+  HelpCircle,
   ImagePlus,
   Leaf,
   RefreshCw,
@@ -20,6 +22,7 @@ import {
   getDisplayCommonName,
   getPlainLanguageCareGuide,
 } from '../lib/botanicalPlainLanguage';
+import { computePlantHappiness } from '../lib/gameEngine';
 import { compressImageFile } from '../lib/imageUtils';
 import {
   HOME_LOCATION_PRESETS,
@@ -32,6 +35,7 @@ import { formatDateTime12h, formatTime12h } from '../lib/timeFormat';
 import { fetchAiPlantCareGuideApi } from '../services/plantApiService';
 import { AiCareGuideCard } from './AiCareGuideCard';
 import { ExplainSimplyButton } from './ExplainSimplyButton';
+import { PlantHistoryFrequencyChart } from './PlantHistoryFrequencyChart';
 import { PlantImage } from './PlantImage';
 import { isUserOwnedPhotoRef } from '../lib/plantPhotoStorage';
 import { ScientificDetailsToggle } from './ScientificDetailsToggle';
@@ -44,7 +48,10 @@ import type {
   PlantCareGuide,
   PlantCareProfile,
   PlantHealthEntry,
+  PlantScanRecord,
   SupportedLanguage,
+  TaskHistoryEntry,
+  WeatherCacheEntry,
 } from '../types';
 
 interface PlantProfileViewProps {
@@ -52,6 +59,10 @@ interface PlantProfileViewProps {
   profile: PlantCareProfile;
   tasks: CareTask[];
   healthEntries: PlantHealthEntry[];
+  careLogs?: TaskHistoryEntry[];
+  plantScans?: PlantScanRecord[];
+  weatherCache?: WeatherCacheEntry | null;
+  todayStr?: string;
   language: SupportedLanguage;
   onBack: () => void;
   onUpdateProfile: (
@@ -93,6 +104,10 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
   profile,
   tasks,
   healthEntries,
+  careLogs = [],
+  plantScans = [],
+  weatherCache = null,
+  todayStr,
   language,
   onBack,
   onUpdateProfile,
@@ -295,6 +310,23 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
 
   const plantTasks = tasks.filter((x) => x.plantId === plant.id);
   const plantHealth = healthEntries.filter((x) => x.plantId === plant.id);
+  const effectiveToday = todayStr || formatLocalDate(new Date());
+  const primaryWaterTask =
+    plantTasks.find((tk) => tk.taskType === 'watering') || plantTasks[0];
+  const plantConditionStatus = useMemo(
+    () =>
+      computePlantHappiness({
+        plant,
+        careLogs,
+        careTask: primaryWaterTask,
+        healthEntries,
+        plantScans,
+        careProfile: profile,
+        weatherCache,
+        todayStr: effectiveToday,
+      }),
+    [careLogs, effectiveToday, healthEntries, plant, plantScans, primaryWaterTask, profile, weatherCache],
+  );
   const plantLightLevel = inferLightNeedFromText(sunlight);
   const locationLightFit = evaluateLocationLightFit(
     confirmedLocation,
@@ -410,8 +442,8 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-3.5 sm:space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
         <button
           type="button"
           onClick={onBack}
@@ -447,7 +479,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
       </div>
 
       {/* Top Identity Header — Common Name First + Expandable Scientific Details */}
-      <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 flex flex-col sm:flex-row gap-5 items-start">
+      <section className="rounded-2xl sm:rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 flex flex-col sm:flex-row gap-3.5 sm:gap-5 items-start">
         <div className="w-full sm:w-52 shrink-0 space-y-1.5">
           <PlantImage
             commonName={displayCommonName}
@@ -518,6 +550,50 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
             family={plant.family}
             language={language}
           />
+          <div
+            data-testid="plant-profile-condition-status"
+            data-health-tier={plantConditionStatus.tier}
+            className={`rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+              plantConditionStatus.tier === 'unassessed'
+                ? 'border-dashed border-[#8E9B92]/55 bg-[#FAF8F3] dark:bg-[#111714] text-[#526057] dark:text-[#B9C5BD]'
+                : plantConditionStatus.tier === 'needs_attention'
+                ? 'border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#3A211A] text-[#9A3412] dark:text-[#FCA5A5]'
+                : plantConditionStatus.tier === 'needs_boost'
+                ? 'border-[#D97706]/35 bg-[#FEF8ED] dark:bg-[#2C2415] text-[#92400E] dark:text-[#FCD34D]'
+                : 'border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#1E2E24] text-[#1F4E3D] dark:text-[#D9E5DC]'
+            }`}
+          >
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              {plantConditionStatus.tier === 'unassessed' ? (
+                <HelpCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : plantConditionStatus.tier === 'needs_attention' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <Heart className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold">
+                  {isHi ? plantConditionStatus.labelHi : plantConditionStatus.labelEn}
+                  {plantConditionStatus.score !== null && (
+                    <span className="ml-1.5 font-mono-tabular">({plantConditionStatus.score}%)</span>
+                  )}
+                </p>
+                <p className="text-[11px] opacity-90 leading-snug">
+                  {isHi ? plantConditionStatus.messageHi : plantConditionStatus.messageEn}
+                </p>
+              </div>
+            </div>
+            {(plantConditionStatus.tier === 'unassessed' ||
+              plantConditionStatus.tier === 'needs_attention') && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('health')}
+                className="rounded-xl border border-current/25 bg-white/80 dark:bg-[#1A231E] px-3 py-1.5 text-[11px] font-semibold min-h-[38px] shrink-0 hover:bg-white"
+              >
+                {isHi ? 'स्वास्थ्य जांच जोड़ें' : 'Log health check'}
+              </button>
+            )}
+          </div>
           {profile.toxicityWarnings && profile.toxicityWarnings.length > 0 && (
             <p className="text-xs font-medium text-[#C26A4A] flex items-center gap-1.5 pt-1">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -557,7 +633,12 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
       )}
 
       {/* 6 Profile Tabs */}
-      <div className="flex flex-nowrap sm:flex-wrap gap-1.5 p-1 rounded-2xl bg-[#F3EFE6] dark:bg-[#1A231E] border border-[#E4DDD0] dark:border-[#2A3830] overflow-x-auto no-scrollbar">
+      <div
+        role="tablist"
+        aria-label={isHi ? 'पौधे के विवरण टैब' : 'Plant profile tabs'}
+        data-testid="plant-profile-tablist"
+        className="flex flex-nowrap lg:flex-wrap items-center gap-1.5 sm:gap-2 p-1.5 rounded-2xl bg-[#F3EFE6] dark:bg-[#1A231E] border border-[#E4DDD0] dark:border-[#2A3830] overflow-x-auto snap-x snap-mandatory scroll-px-1.5 no-scrollbar"
+      >
         {(
           [
             { id: 'overview', label: t('plants.tabs.overview'), icon: Leaf },
@@ -574,14 +655,16 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
             <button
               key={tab.id}
               type="button"
+              role="tab"
+              aria-selected={active}
               onClick={() => setActiveTab(tab.id)}
-              className={`shrink-0 inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[40px] ${
+              className={`snap-start shrink-0 inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[44px] lg:min-h-[40px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
                 active
-                  ? 'bg-white dark:bg-[#223028] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
+                  ? 'bg-white dark:bg-[#223028] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs ring-1 ring-[#123524]/15 dark:ring-[#9BB39E]/25'
                   : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{tab.label}</span>
               {tab.id === 'health' && plantHealth.length > 0 && (
                 <span className="font-mono-tabular text-[11px] opacity-75">({plantHealth.length})</span>
@@ -603,7 +686,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
           language,
         });
         return (
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-5">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3.5 sm:space-y-5">
           {derivedCareGuide || careGuideLoading || careGuideError ? (
             <AiCareGuideCard
               guide={derivedCareGuide}
@@ -617,8 +700,8 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
               <h2 className="font-display text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
                 {isHi ? 'सरल देखभाल गाइड' : 'Simple Care Guide'}
               </h2>
-              <div className="grid sm:grid-cols-2 gap-3 text-xs">
-                <div className="p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
+              <div className="grid sm:grid-cols-2 gap-2.5 sm:gap-3 text-xs">
+                <div className="p-3 sm:p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
                   <p className="font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
                     {isHi ? 'पानी देना' : 'Watering'} ·{' '}
                     <span className="font-mono-tabular">
@@ -627,19 +710,19 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
                   </p>
                   <p className="text-[#1D2923] dark:text-[#E5EBE7] leading-relaxed">{plainGuide.watering}</p>
                 </div>
-                <div className="p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
+                <div className="p-3 sm:p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
                   <p className="font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
                     {isHi ? 'धूप और रोशनी' : 'Light'}
                   </p>
                   <p className="text-[#1D2923] dark:text-[#E5EBE7] leading-relaxed">{plainGuide.light}</p>
                 </div>
-                <div className="p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
+                <div className="p-3 sm:p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
                   <p className="font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
                     {isHi ? 'मिट्टी और गमला' : 'Soil & Pot'}
                   </p>
                   <p className="text-[#1D2923] dark:text-[#E5EBE7] leading-relaxed">{plainGuide.soil}</p>
                 </div>
-                <div className="p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
+                <div className="p-3 sm:p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] space-y-1">
                   <p className="font-semibold text-[#8B4D35] dark:text-[#E5B8A5]">
                     {isHi ? 'समस्या पहचानें' : 'Quick Troubleshooting'}
                   </p>
@@ -649,7 +732,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
             </div>
           )}
 
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+          <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 text-xs">
             <div className="p-3.5 rounded-xl bg-[#FAF8F3] dark:bg-[#111714] border border-[#E4DDD0] dark:border-[#2A3830]">
               <p className="text-[#526057] dark:text-[#9BB39E]">{isHi ? 'पानी अंतराल' : 'Watering Interval'}</p>
               <p className="mt-1 font-mono-tabular text-base font-semibold">
@@ -676,6 +759,17 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
               </p>
             </div>
           </div>
+
+          <PlantHistoryFrequencyChart
+            plant={plant}
+            profile={profile}
+            careLogs={careLogs}
+            healthEntries={healthEntries}
+            plantScans={plantScans}
+            todayStr={effectiveToday}
+            language={language}
+            onLogHealthCheck={() => setActiveTab('health')}
+          />
 
           {/* Interactive Location in My Home + Light-Level Hint */}
           <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3">
@@ -757,7 +851,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
 
       {/* Tab 2: Care Requirements */}
       {activeTab === 'care' && (
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-5">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4 sm:space-y-5">
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1">
@@ -922,7 +1016,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
 
       {/* Tab 3: My Environment */}
       {activeTab === 'environment' && (
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-5">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4 sm:space-y-5">
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-[#526057] dark:text-[#B9C5BD] mb-1">
@@ -1060,7 +1154,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
 
       {/* Tab 4: My Schedule */}
       {activeTab === 'schedule' && (
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-3">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-3">
           {plantTasks.length === 0 ? (
             <p className="text-sm text-[#526057] dark:text-[#B9C5BD]">{t('planner.emptyQueue')}</p>
           ) : (
@@ -1088,7 +1182,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
                         type="button"
                         data-sound="none"
                         onClick={() => void onCompleteTask(task)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-3 py-1.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC]"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#EBF0EA] dark:bg-[#223028] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>{t('planner.markComplete')}</span>
@@ -1104,8 +1198,18 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
 
       {/* Tab 5: Health History */}
       {activeTab === 'health' && (
-        <div className="space-y-5">
-          <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-4">
+        <div className="space-y-4 sm:space-y-5">
+          <PlantHistoryFrequencyChart
+            plant={plant}
+            profile={profile}
+            careLogs={careLogs}
+            healthEntries={healthEntries}
+            plantScans={plantScans}
+            todayStr={effectiveToday}
+            language={language}
+          />
+
+          <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4">
             <div>
               <h2 className="font-display text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
                 {t('plants.health.addEntry')}
@@ -1193,7 +1297,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
                   <button
                     type="button"
                     onClick={() => healthPhotoRef.current?.click()}
-                    className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-3.5 py-2 text-xs font-medium min-h-[40px]"
+                    className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-3.5 py-2 text-xs font-medium min-h-[44px]"
                   >
                     <ImagePlus className="w-4 h-4" />
                     <span>{t('plants.health.photoLabel')}</span>
@@ -1220,7 +1324,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setHealthPhoto('')}
-                        className="text-xs text-[#C26A4A] underline"
+                        className="text-xs text-[#C26A4A] underline min-h-[44px] px-1.5"
                       >
                         Remove
                       </button>
@@ -1231,7 +1335,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
                 <button
                   type="submit"
                   disabled={savingHealth}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-5 py-2.5 text-xs font-semibold text-[#FAF8F3] min-h-[42px] disabled:opacity-60"
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-5 py-2.5 text-xs font-semibold text-[#FAF8F3] min-h-[44px] disabled:opacity-60"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{savingHealth ? t('common.loading') : t('plants.health.saveEntry')}</span>
@@ -1241,7 +1345,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
           </section>
 
           {/* Chronological Timeline */}
-          <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-4">
+          <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4">
             <h3 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
               {t('plants.health.title')}
             </h3>
@@ -1315,7 +1419,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
 
       {/* Tab 6: Research Sources */}
       {activeTab === 'sources' && (
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-5">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4 sm:space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
@@ -1331,7 +1435,7 @@ export const PlantProfileView: React.FC<PlantProfileViewProps> = ({
               type="button"
               disabled={researching}
               onClick={() => void handleUpdateResearch()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-2 text-xs font-semibold text-[#FAF8F3] min-h-[40px]"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-2 text-xs font-semibold text-[#FAF8F3] min-h-[44px]"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${researching ? 'animate-spin' : ''}`} />
               <span>{t('plants.updateResearch')}</span>

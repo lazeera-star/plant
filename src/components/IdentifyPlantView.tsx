@@ -25,6 +25,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useTranslation } from 'react-i18next';
 import { PLANTS_CATALOG_SEED } from '../data/plantsCatalogSeed';
 import {
+  ApiClientError,
   apiFetchJson,
   FRIENDLY_AI_BUSY_TEXT,
   sanitizeClientErrorMessage,
@@ -39,6 +40,7 @@ import { captureVideoFrame, compressImageFile, type CompressedImage } from '../l
 import { ExplainSimplyButton } from './ExplainSimplyButton';
 import { AiCareGuideCard } from './AiCareGuideCard';
 import { PlantImage } from './PlantImage';
+import { SelectableListMenu } from './SelectableListMenu';
 import { isUserOwnedPhotoRef } from '../lib/plantPhotoStorage';
 import { ScientificDetailsToggle } from './ScientificDetailsToggle';
 import { getDisplayCommonName } from '../lib/botanicalPlainLanguage';
@@ -125,7 +127,11 @@ interface IdentifyPlantViewProps {
     photoDataUrl?: string;
   }) => Promise<{ addedTasksCount: number; updatedIntervalDays?: number; targetPlantName: string }>;
   onReportWrongScan: (scanId: string, reason: string, correctName?: string) => Promise<void>;
-  onSearchCatalog: (query: string) => Promise<{ item: PlantCatalogItem; cached: boolean; provider?: string }>;
+  onSearchCatalog: (
+    query: string,
+    languageOverride?: SupportedLanguage,
+    options?: { preferLiveSearch?: boolean },
+  ) => Promise<{ item: PlantCatalogItem; cached: boolean; provider?: string }>;
   onAutoFillCareGuide?: (params: {
     commonName: string;
     scientificName?: string;
@@ -348,14 +354,50 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     setApiError(null);
   };
 
+  const formatCameraErrorMessage = (err: unknown): string => {
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+      return t('identify.cameraDenied');
+    }
+    if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      return language === 'hi'
+        ? 'इस डिवाइस पर कोई कैमरा नहीं मिला। कृपया नीचे से पौधे की फ़ोटो अपलोड करें।'
+        : 'No camera was detected on this device. You can upload a plant photo instead.';
+    }
+    if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+      return language === 'hi'
+        ? 'कैमरा किसी अन्य ऐप में उपयोग हो रहा है। उसे बंद करें या फ़ोटो अपलोड करें।'
+        : 'Your camera is currently busy in another app. Close it and retry, or upload a photo.';
+    }
+    if (errName === 'OverconstrainedError') {
+      return language === 'hi'
+        ? 'कैमरा लेंस शुरू नहीं हो सका। कैमरा बदलकर देखें या फ़ोटो अपलोड करें।'
+        : 'Could not open the selected camera lens. Try flipping the camera or uploading a photo.';
+    }
+    const reason = err instanceof Error && err.message ? ` (${err.message})` : '';
+    return `${t('identify.cameraDenied')}${reason}`;
+  };
+
   const handleOpenCamera = async (overrideFacing?: 'environment' | 'user') => {
     setCameraError(null);
     setApiError(null);
     stopCamera();
     const targetFacing = overrideFacing || facingMode;
     try {
+      if (typeof window !== 'undefined' && window.isSecureContext === false) {
+        setCameraError(
+          language === 'hi'
+            ? 'कैमरे के लिए सुरक्षित HTTPS कनेक्शन आवश्यक है। आप नीचे से फ़ोटो अपलोड कर सकते हैं।'
+            : 'Camera access requires a secure HTTPS connection. You can still upload a plant photo below.',
+        );
+        return;
+      }
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError(t('identify.cameraDenied'));
+        setCameraError(
+          language === 'hi'
+            ? 'इस ब्राउज़र में लाइव कैमरा उपलब्ध नहीं है। कृपया नीचे से फ़ोटो अपलोड करें।'
+            : 'Live camera is unavailable in this browser. Please upload a plant photo instead.',
+        );
         return;
       }
       let stream: MediaStream;
@@ -380,8 +422,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       streamRef.current = stream;
       setCameraActive(true);
     } catch (err) {
-      const reason = err instanceof Error && err.message ? ` (${err.message})` : '';
-      setCameraError(`${t('identify.cameraDenied')}${reason}`);
+      const errName = err instanceof Error ? err.name : 'CameraError';
+      const errMsg = err instanceof Error ? err.message : 'Unable to start camera';
+      console.error('[IdentifyPlantView] Camera open failed:', errName, errMsg);
+      setCameraError(formatCameraErrorMessage(err));
     }
   };
 
@@ -394,16 +438,28 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   };
 
   const handleCapture = () => {
-    if (!videoRef.current) return;
+    if (!videoRef.current) {
+      setCameraError(
+        language === 'hi'
+          ? 'कैमरा प्रीव्यू अभी तैयार नहीं है। एक सेकंड प्रतीक्षा करें और पुनः प्रयास करें।'
+          : 'Camera preview is not ready yet. Wait a second and try again.',
+      );
+      return;
+    }
     try {
-      const frame = captureVideoFrame(videoRef.current, 1024, 0.75);
+      const frame = captureVideoFrame(videoRef.current, 896, 0.74);
+      if (!frame.base64 || frame.base64.length < 16 || !frame.mimeType) {
+        throw new Error('Captured camera frame was empty.');
+      }
       play('scanShutter');
       setCapturedImages((prev) => [...prev, frame].slice(-2));
       clearResults();
       stopCamera();
     } catch (err) {
       play('error');
-      setCameraError(err instanceof Error ? err.message : 'Unable to capture camera frame.');
+      const msg = err instanceof Error ? err.message : 'Unable to capture camera frame.';
+      console.error('[IdentifyPlantView] Camera capture failed:', msg);
+      setCameraError(msg);
     }
   };
 
@@ -415,7 +471,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     try {
       const compressedList: CompressedImage[] = [];
       for (const file of files) {
-        compressedList.push(await compressImageFile(file, 1024, 0.75));
+        compressedList.push(await compressImageFile(file, 896, 0.74));
       }
       play('scanShutter');
       setCapturedImages((prev) => [...prev, ...compressedList].slice(-2));
@@ -423,7 +479,9 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       stopCamera();
     } catch (err) {
       play('error');
-      setApiError(err instanceof Error ? err.message : 'Failed to compress selected image.');
+      const msg = err instanceof Error ? err.message : 'Failed to prepare selected image.';
+      console.error('[IdentifyPlantView] File upload compression failed:', msg);
+      setApiError(msg);
     } finally {
       e.target.value = '';
     }
@@ -466,20 +524,43 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     setBgResearchStatus('loading');
     setBgResearchError(null);
 
-    void onSearchCatalog(clean)
+    void onSearchCatalog(clean, language, { preferLiveSearch: true })
       .then((enriched) => {
         if (bgResearchRunIdRef.current !== runId) return;
         const item = enriched.item;
         setIdentifyResult((prev) => {
           if (!prev) return prev;
+          const mergedSources = [
+            ...(item.researchSources || []),
+            ...(prev.researchSources || []),
+          ]
+            .filter(
+              (src, idx, arr) =>
+                Boolean(src?.url) &&
+                /^https?:\/\//i.test(src.url) &&
+                arr.findIndex((x) => x.url === src.url) === idx,
+            )
+            .slice(0, 5);
+          const itemGrounded = item.dataSourceTier === 'grounded_research';
+          const prevGrounded = prev.dataSourceTier === 'grounded_research';
           return {
             ...prev,
             searchEnriched:
-              item.dataSourceTier === 'grounded_research' || item.dataSourceTier === 'supabase_cache',
-            searchProvider: enriched.provider || item.searchProvider,
-            dataSourceTier: item.dataSourceTier || prev.dataSourceTier,
-            sourceBadge: item.sourceBadge || prev.sourceBadge,
-            researchSources: item.researchSources || prev.researchSources,
+              item.dataSourceTier === 'grounded_research' ||
+              item.dataSourceTier === 'supabase_cache' ||
+              prev.searchEnriched,
+            searchProvider: itemGrounded || !prevGrounded ? enriched.provider || item.searchProvider : prev.searchProvider,
+            dataSourceTier: itemGrounded
+              ? 'grounded_research'
+              : prevGrounded
+              ? 'grounded_research'
+              : item.dataSourceTier || prev.dataSourceTier,
+            sourceBadge: itemGrounded
+              ? item.sourceBadge || prev.sourceBadge
+              : prevGrounded
+              ? prev.sourceBadge
+              : item.sourceBadge || prev.sourceBadge,
+            researchSources: mergedSources,
             upstreamError: item.upstreamError || prev.upstreamError,
             watering_frequency_days: item.waterFrequencyDays || prev.watering_frequency_days,
             careRequirements: {
@@ -562,8 +643,21 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       }
       setIdentifyResult((prev) => {
         if (!prev) return prev;
+        const mergedSources = [...(prev.researchSources || []), ...(guide.sources || [])]
+          .filter(
+            (src, idx, arr) =>
+              Boolean(src?.url) &&
+              /^https?:\/\//i.test(src.url) &&
+              arr.findIndex((x) => x.url === src.url) === idx,
+          )
+          .slice(0, 5);
+        const upgradeTier =
+          guide.dataSourceTier === 'grounded_research' && prev.dataSourceTier !== 'grounded_research';
         return {
           ...prev,
+          dataSourceTier: upgradeTier ? 'grounded_research' : prev.dataSourceTier,
+          sourceBadge: upgradeTier ? guide.sourceBadge || prev.sourceBadge : prev.sourceBadge,
+          researchSources: mergedSources,
           watering_frequency_days: guide.watering.frequencyDays || prev.watering_frequency_days,
           careRequirements: {
             ...prev.careRequirements,
@@ -652,9 +746,55 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     void loadCareGuideForIdentity(friendlyName, item.scientificName, item.indoorOutdoor);
   };
 
+  const getUploadableScanImages = () =>
+    capturedImages
+      .filter(
+        (img) =>
+          Boolean(img.base64 && img.base64.trim().length >= 16) &&
+          (img.mimeType === 'image/jpeg' ||
+            img.mimeType === 'image/png' ||
+            img.mimeType === 'image/webp'),
+      )
+      .slice(0, 2);
+
+  const formatScanRequestError = (err: unknown): string => {
+    if (err instanceof ApiClientError) {
+      if (err.code === 'NETWORK_ERROR') {
+        return language === 'hi'
+          ? 'नेटवर्क कनेक्शन टूट गया। कृपया इंटरनेट जांचें और फिर से स्कैन करें।'
+          : 'Network error while contacting the plant scanner. Check your connection and try again.';
+      }
+      if (err.code === 'TIMEOUT') {
+        return language === 'hi'
+          ? 'पौधा स्कैन करने में अधिक समय लगा। कृपया स्पष्ट फ़ोटो के साथ पुनः प्रयास करें।'
+          : 'Plant scan timed out. Please try again with a clear, well-lit photo.';
+      }
+      return sanitizeClientErrorMessage(err.message, FRIENDLY_AI_BUSY_TEXT);
+    }
+    return sanitizeClientErrorMessage(
+      err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
+      FRIENDLY_AI_BUSY_TEXT,
+    );
+  };
+
   const handleIdentify = async () => {
-    const uploadable = capturedImages.filter((img) => Boolean(img.base64)).slice(0, 2);
-    if (uploadable.length === 0) return;
+    const uploadable = getUploadableScanImages();
+    if (uploadable.length === 0) {
+      setApiError(
+        language === 'hi'
+          ? 'स्कैन करने के लिए कृपया पहले एक स्पष्ट पौधे की फ़ोटो लें या अपलोड करें।'
+          : 'Please capture or upload a valid plant photo before scanning.',
+      );
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setApiError(
+        language === 'hi'
+          ? 'आप अभी ऑफ़लाइन हैं। लाइव पौधा पहचान के लिए इंटरनेट कनेक्शन की आवश्यकता है।'
+          : 'You appear to be offline. Connect to the internet to identify plants, or pick one from the catalog below.',
+      );
+      return;
+    }
 
     setAnalyzing(true);
     clearResults();
@@ -669,8 +809,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       const res = await apiFetchJson<PlantIdentificationResult>('/api/ai/identify', {
         method: 'POST',
         headers,
-        timeoutMs: 25_000,
-        slowThresholdMs: 3_500,
+        timeoutMs: 40_000,
+        slowThresholdMs: 4_000,
         onSlowNotice: () => {
           setRetryingNotice(true);
           setProgressMessage(
@@ -737,12 +877,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       }
     } catch (err) {
       play('error');
-      setApiError(
-        sanitizeClientErrorMessage(
-          err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
-          FRIENDLY_AI_BUSY_TEXT,
-        ),
-      );
+      const code = err instanceof ApiClientError ? err.code : 'IDENTIFY_ERROR';
+      const friendlyMsg = formatScanRequestError(err);
+      console.error('[IdentifyPlantView] Identify request failed:', code, friendlyMsg);
+      setApiError(friendlyMsg);
     } finally {
       setRetryingNotice(false);
       setProgressMessage('');
@@ -759,7 +897,9 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       let researchSources: PlantIdentificationResult['researchSources'] = [];
       let provider = '';
       try {
-        const res = await onSearchCatalog(candidate.scientificName || candidate.commonName);
+        const res = await onSearchCatalog(candidate.scientificName || candidate.commonName, language, {
+          preferLiveSearch: true,
+        });
         enrichedItem = res.item;
         researchSources = res.item.researchSources || [];
         provider = res.provider || res.item.searchProvider || '';
@@ -860,7 +1000,17 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         : locationChoice;
     const finalLocation = `${baseRoom} (${formatProximityLabel(lightProximity)})`.slice(0, 80);
 
-    const mappedSources: ResearchSource[] = (identifyResult.researchSources || []).map((src) => ({
+    const combinedSourceLinks = [
+      ...(identifyResult.researchSources || []),
+      ...(careGuide?.sources || []),
+    ].filter(
+      (src, idx, arr) =>
+        Boolean(src?.url) &&
+        /^https?:\/\//i.test(src.url) &&
+        arr.findIndex((x) => x.url === src.url) === idx,
+    );
+
+    const mappedSources: ResearchSource[] = combinedSourceLinks.map((src) => ({
       title: src.title,
       url: src.url,
       publisher: src.publisher,
@@ -957,8 +1107,23 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   };
 
   const handleDiagnose = async () => {
-    const uploadable = capturedImages.filter((img) => Boolean(img.base64)).slice(0, 2);
-    if (uploadable.length === 0) return;
+    const uploadable = getUploadableScanImages();
+    if (uploadable.length === 0) {
+      setApiError(
+        language === 'hi'
+          ? 'जांच करने के लिए कृपया पहले एक स्पष्ट पौधे की फ़ोटो लें या अपलोड करें।'
+          : 'Please capture or upload a valid plant photo before diagnosing.',
+      );
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setApiError(
+        language === 'hi'
+          ? 'आप अभी ऑफ़लाइन हैं। लाइव पौधा जांच के लिए इंटरनेट कनेक्शन की आवश्यकता है।'
+          : 'You appear to be offline. Connect to the internet to run plant health diagnosis.',
+      );
+      return;
+    }
 
     setAnalyzing(true);
     clearResults();
@@ -973,8 +1138,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       const diag = await apiFetchJson<PlantDiagnosisResult>('/api/ai/diagnose', {
         method: 'POST',
         headers,
-        timeoutMs: 25_000,
-        slowThresholdMs: 3_500,
+        timeoutMs: 40_000,
+        slowThresholdMs: 4_000,
         onSlowNotice: () => {
           setRetryingNotice(true);
           setProgressMessage(
@@ -1032,12 +1197,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         .catch(() => undefined);
     } catch (err) {
       play('error');
-      setApiError(
-        sanitizeClientErrorMessage(
-          err instanceof Error ? err.message : FRIENDLY_AI_BUSY_TEXT,
-          FRIENDLY_AI_BUSY_TEXT,
-        ),
-      );
+      const code = err instanceof ApiClientError ? err.code : 'DIAGNOSE_ERROR';
+      const friendlyMsg = formatScanRequestError(err);
+      console.error('[IdentifyPlantView] Diagnose request failed:', code, friendlyMsg);
+      setApiError(friendlyMsg);
     } finally {
       setRetryingNotice(false);
       setProgressMessage('');
@@ -1187,9 +1350,9 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   const hasResultVisible = Boolean(identifyResult || diagnosisResult || confirmedSummary);
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
+    <div className="space-y-3.5 sm:space-y-6 max-w-5xl mx-auto">
       {/* Studio Header & Mode Segmented Switcher */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 sm:gap-4">
         <div className="space-y-1">
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
             {t('identify.title')}
@@ -1200,7 +1363,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         <div
           role="tablist"
           aria-label={language === 'hi' ? 'स्कैन मोड' : 'Camera Studio Mode'}
-          className="inline-grid grid-cols-2 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 shrink-0 w-full sm:w-auto"
+          className="inline-grid grid-cols-2 gap-1.5 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1.5 shrink-0 w-full sm:w-auto"
         >
           <button
             type="button"
@@ -1210,14 +1373,14 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               setMode('identify');
               clearResults();
             }}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 min-[375px]:gap-2 rounded-xl px-2.5 min-[375px]:px-4 py-2 text-xs font-semibold min-h-[48px] min-w-0 whitespace-nowrap transition-colors ${
               mode === 'identify'
                 ? 'bg-[#123524] text-[#F7F3E8]'
                 : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>{t('identify.modeIdentify')}</span>
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{t('identify.modeIdentify')}</span>
           </button>
           <button
             type="button"
@@ -1227,14 +1390,14 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               setMode('diagnose');
               clearResults();
             }}
-            className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
+            className={`inline-flex items-center justify-center gap-1.5 min-[375px]:gap-2 rounded-xl px-2.5 min-[375px]:px-4 py-2 text-xs font-semibold min-h-[48px] min-w-0 whitespace-nowrap transition-colors ${
               mode === 'diagnose'
                 ? 'bg-[#8B4D35] text-[#FAF8F3]'
                 : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
             }`}
           >
-            <Stethoscope className="w-3.5 h-3.5" />
-            <span>{t('identify.modeDiagnose')}</span>
+            <Stethoscope className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{t('identify.modeDiagnose')}</span>
           </button>
         </div>
       </div>
@@ -1279,7 +1442,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         return (
           <ol
             aria-label={language === 'hi' ? 'स्कैन चरण' : 'Scan progress'}
-            className="grid grid-cols-3 gap-2 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-2.5"
+            className="grid grid-cols-3 gap-1.5 min-[375px]:gap-2 rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-2 min-[375px]:p-2.5"
           >
             {steps.map((s) => {
               const done = currentStep > s.num || (s.num === 3 && (confirmedSummary || treatmentAppliedSummary));
@@ -1307,10 +1470,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       })()}
 
       {/* Camera Viewport + Compression + Capture Controls */}
-      <section className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-5">
+      <section className="rounded-2xl sm:rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3.5 sm:space-y-5">
         {mode === 'diagnose' && plants.length > 0 && (
           <div className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
                 {language === 'hi'
                   ? 'इस जांच को अपने किसी पौधे से जोड़ें (वैकल्पिक)'
@@ -1322,21 +1485,25 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   : 'Allows one-tap treatment plan & automatic schedule updates on that plant.'}
               </p>
             </div>
-            <select
-              aria-label={language === 'hi' ? 'जांच के लिए पौधा चुनें' : 'Target plant for diagnosis'}
-              value={targetPlantId}
-              onChange={(e) => setTargetPlantId(e.target.value)}
-              className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-medium min-h-[48px]"
-            >
-              <option value="">
-                {language === 'hi' ? 'सामान्य पत्ती जांच' : 'Unknown / General Leaf Check'}
-              </option>
-              {plants.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.localizedCommonName || p.commonName} ({p.confirmedLocation})
-                </option>
-              ))}
-            </select>
+            <div className="w-full sm:w-64 shrink-0">
+              <SelectableListMenu<string>
+                testId="identify-target-plant-select"
+                ariaLabel={language === 'hi' ? 'जांच के लिए पौधा चुनें' : 'Target plant for diagnosis'}
+                value={targetPlantId}
+                onChange={setTargetPlantId}
+                options={[
+                  {
+                    value: '',
+                    label: language === 'hi' ? 'सामान्य पत्ती जांच' : 'Unknown / General Leaf Check',
+                  },
+                  ...plants.map((p) => ({
+                    value: p.id,
+                    label: p.localizedCommonName || p.commonName,
+                    sublabel: p.confirmedLocation,
+                  })),
+                ]}
+              />
+            </div>
           </div>
         )}
 
@@ -1386,7 +1553,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         </div>
 
         {cameraError && (
-          <div className="rounded-xl bg-[#FDF2EE] dark:bg-[#3A211A] p-3.5 text-xs text-[#C26A4A]">
+          <div
+            role="alert"
+            className="rounded-xl border border-[#C26A4A]/35 bg-[#FDF2EE] dark:bg-[#3A211A] p-3.5 text-xs text-[#C26A4A]"
+          >
             {cameraError}
           </div>
         )}
@@ -1459,7 +1629,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                       setCapturedImages((prev) => prev.filter((_, i) => i !== idx));
                       clearResults();
                     }}
-                    className="absolute top-2 right-2 w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center"
+                    className="absolute top-1.5 right-1.5 min-h-[44px] min-w-[44px] rounded-xl bg-black/70 text-white flex items-center justify-center"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1569,7 +1739,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               <button
                 type="button"
                 onClick={() => void (mode === 'identify' ? handleIdentify() : handleDiagnose())}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#8F530B]/40 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#8F530B]/40 bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] shrink-0 min-h-[44px]"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>{language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}</span>
@@ -1598,7 +1768,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleIdentify()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F4E3D]/35 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F4E3D]/35 bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>{language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}</span>
@@ -1663,7 +1833,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             initial={shouldReduceMotion ? false : { opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
-            className="rounded-3xl border border-[#1F4E3D] bg-[#EBF0EA] dark:bg-[#192820] p-6 space-y-4"
+            className="rounded-3xl border border-[#1F4E3D] bg-[#EBF0EA] dark:bg-[#192820] p-4 sm:p-6 space-y-4"
           >
             <div className="flex items-start gap-3">
               <CheckCircle2 className="w-6 h-6 text-[#1F4E3D] dark:text-[#9BB39E] shrink-0 mt-0.5" />
@@ -1720,7 +1890,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
       {/* IDENTIFY: No Plant Detected — Still allow manual name & add with safe defaults */}
       {identifyResult && !identifyResult.isPlantDetected && !confirmedSummary && (
-        <section className="rounded-3xl border border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#2E1B15] p-6 space-y-4">
+        <section className="rounded-3xl border border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#2E1B15] p-4 sm:p-6 space-y-4">
           <div className="flex items-center gap-2.5 text-[#C26A4A]">
             <AlertTriangle className="w-5 h-5" />
             <h2 className="font-display text-xl font-semibold">{t('identify.notPlantTitle')}</h2>
@@ -1766,7 +1936,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
       {/* IDENTIFY: Low Confidence / Fallback -> Top 3 Candidates + Direct Edit & Save */}
       {identifyResult && identifyResult.isPlantDetected && !identifyResult.identified && !confirmedSummary && (
-        <section className="rounded-3xl border border-[#D97706]/40 bg-white dark:bg-[#1A231E] p-6 space-y-5">
+        <section className="rounded-3xl border border-[#D97706]/40 bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4 sm:space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5 text-[#D97706]">
               <AlertTriangle className="w-5 h-5 shrink-0" />
@@ -1901,6 +2071,31 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             </div>
           )}
 
+          {identifyResult.researchSources && identifyResult.researchSources.length > 0 && (
+            <div className="border-t border-[#E4DDD0] dark:border-[#2A3830] pt-3 space-y-2">
+              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'सत्यापित वेब स्रोत' : 'Verified Web Sources'}</span>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {identifyResult.researchSources
+                  .filter((src) => src?.url && /^https?:\/\//i.test(src.url))
+                  .slice(0, 4)
+                  .map((src, idx) => (
+                    <a
+                      key={`${src.url}-${idx}`}
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1 text-[11px] text-[#1F4E3D] dark:text-[#9BB39E] hover:underline"
+                    >
+                      {src.publisher}: {src.title.slice(0, 42)}
+                    </a>
+                  ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
@@ -1919,7 +2114,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
       {/* IDENTIFY: High Confidence -> Verified Care + Photo Background Hint + Location Confirmation */}
       {identifyResult && identifyResult.isPlantDetected && identifyResult.identified && !confirmedSummary && (
-        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-6">
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-5 sm:space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DDD0] dark:border-[#2A3830] pb-4">
             <div className="flex items-start gap-3.5 sm:gap-4 min-w-0 flex-1">
               <PlantImage
@@ -2035,7 +2230,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 Health Status
               </p>
               <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
-                {identifyResult.health_status || 'Healthy'}
+                {identifyResult.health_status || (language === 'hi' ? 'जांच बाकी' : 'Not assessed yet')}
               </p>
             </div>
             <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3.5 space-y-1">
@@ -2112,7 +2307,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
           />
 
           {/* Interactive Home Location & Photo Background Light Hint Confirmation */}
-          <div className="rounded-2xl bg-[#FAF8F3] dark:bg-[#111714] border border-[#E4DDD0] dark:border-[#2A3830] p-5 space-y-4">
+          <div className="rounded-2xl bg-[#FAF8F3] dark:bg-[#111714] border border-[#E4DDD0] dark:border-[#2A3830] p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="space-y-1">
                 <h3 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-2">
@@ -2141,7 +2336,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                     key={preset.name}
                     type="button"
                     onClick={() => setLocationChoice(preset.name)}
-                    className={`rounded-xl px-3 py-2 text-xs font-medium min-h-[40px] transition-colors ${
+                    className={`rounded-xl px-3.5 py-2 text-xs font-medium min-h-[44px] transition-colors ${
                       locationChoice === preset.name
                         ? 'bg-[#1F4E3D] text-[#FAF8F3]'
                         : 'border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6]'
@@ -2153,7 +2348,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setLocationChoice('Custom')}
-                  className={`rounded-xl px-3 py-2 text-xs font-medium min-h-[40px] ${
+                  className={`rounded-xl px-3.5 py-2 text-xs font-medium min-h-[44px] ${
                     locationChoice === 'Custom'
                       ? 'bg-[#1F4E3D] text-[#FAF8F3]'
                       : 'border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6]'
@@ -2168,7 +2363,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   value={customLocation}
                   onChange={(e) => setCustomLocation(e.target.value)}
                   placeholder={t('identify.customLocationPlaceholder')}
-                  className="mt-2.5 w-full sm:w-80 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs"
+                  className="mt-2.5 w-full sm:w-80 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs min-h-[44px]"
                 />
               )}
             </div>
@@ -2183,7 +2378,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                     key={prox}
                     type="button"
                     onClick={() => setLightProximity(prox)}
-                    className={`rounded-xl px-3 py-2 text-xs font-medium min-h-[42px] text-left ${
+                    className={`rounded-xl px-3 py-2 text-xs font-medium min-h-[44px] text-left ${
                       lightProximity === prox
                         ? 'bg-[#1F4E3D] text-[#FAF8F3]'
                         : 'border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#526057] dark:text-[#B9C5BD]'
@@ -2285,17 +2480,20 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 <span>Verified Care Sources</span>
               </p>
               <div className="flex flex-wrap gap-2">
-                {identifyResult.researchSources.slice(0, 4).map((src, idx) => (
-                  <a
-                    key={idx}
-                    href={src.url}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1 text-[11px] text-[#1F4E3D] dark:text-[#9BB39E] hover:underline"
-                  >
-                    {src.publisher}: {src.title.slice(0, 42)}
-                  </a>
-                ))}
+                {identifyResult.researchSources
+                  .filter((src) => src?.url && /^https?:\/\//i.test(src.url))
+                  .slice(0, 5)
+                  .map((src, idx) => (
+                    <a
+                      key={`${src.url}-${idx}`}
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1 text-[11px] text-[#1F4E3D] dark:text-[#9BB39E] hover:underline"
+                    >
+                      {src.publisher}: {src.title.slice(0, 42)}
+                    </a>
+                  ))}
               </div>
             </div>
           )}
@@ -2325,7 +2523,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
       {/* DIAGNOSE: Disease, Pests & Deficiency Scan Card */}
       {diagnosisResult && (
-        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-6 space-y-5">
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4 sm:space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DDD0] dark:border-[#2A3830] pb-4">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -2340,6 +2538,18 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 >
                   {diagnosisResult.category.replace(/_/g, ' ')} · {diagnosisResult.severity} severity
                 </span>
+                {diagnosisResult.sourceBadge && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                      diagnosisResult.dataSourceTier === 'grounded_research'
+                        ? 'border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#223028] text-[#1F4E3D] dark:text-[#D9E5DC]'
+                        : 'border-[#D97706]/35 bg-[#FEF6E7] dark:bg-[#2F2515] text-[#8F530B] dark:text-[#F3C677]'
+                    }`}
+                  >
+                    <Globe className="w-3 h-3" />
+                    <span>{diagnosisResult.sourceBadge}</span>
+                  </span>
+                )}
                 {diagnosisResult.visionProvider && (
                   <span className="rounded-md border border-[#E4DDD0] dark:border-[#2A3830] px-2 py-0.5 text-[11px] font-mono-tabular text-[#526057]">
                     {diagnosisResult.visionProvider}
@@ -2426,6 +2636,31 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 : ''}
             </p>
           </div>
+
+          {diagnosisResult.researchSources && diagnosisResult.researchSources.length > 0 && (
+            <div className="border-t border-[#E4DDD0] dark:border-[#2A3830] pt-4 space-y-2">
+              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-1.5">
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'सत्यापित उपचार स्रोत' : 'Verified Treatment Sources'}</span>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {diagnosisResult.researchSources
+                  .filter((src) => src?.url && /^https?:\/\//i.test(src.url))
+                  .slice(0, 5)
+                  .map((src, idx) => (
+                    <a
+                      key={`${src.url}-${idx}`}
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1 text-[11px] text-[#1F4E3D] dark:text-[#9BB39E] hover:underline"
+                    >
+                      {src.publisher}: {src.title.slice(0, 42)}
+                    </a>
+                  ))}
+              </div>
+            </div>
+          )}
 
           {(careGuide || careGuideBusy) && (
             <AiCareGuideCard
@@ -2524,7 +2759,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               <button
                 type="button"
                 onClick={() => setReportOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-medium min-h-[40px]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs font-medium min-h-[44px]"
               >
                 <Flag className="w-3.5 h-3.5" />
                 <span>{t('identify.reportWrong')}</span>
@@ -2551,7 +2786,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   value={reportReason}
                   onChange={(e) => setReportReason(e.target.value)}
                   placeholder="e.g. Wrong species or healthy leaves"
-                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs"
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs min-h-[44px]"
                 />
               </div>
               <div>
@@ -2563,12 +2798,12 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   value={reportCorrectName}
                   onChange={(e) => setReportCorrectName(e.target.value)}
                   placeholder="Optional correction"
-                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs"
+                  className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs min-h-[44px]"
                 />
               </div>
               <button
                 type="submit"
-                className="rounded-xl bg-[#1D2923] dark:bg-[#1F4E3D] px-4 py-2 text-xs font-semibold text-[#FAF8F3] min-h-[38px]"
+                className="rounded-xl bg-[#1D2923] dark:bg-[#1F4E3D] px-4 py-2 text-xs font-semibold text-[#FAF8F3] min-h-[44px]"
               >
                 Submit Report
               </button>
@@ -2579,7 +2814,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
       {/* Recent Camera Scans */}
       {plantScans.length > 0 && (
-        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4">
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">

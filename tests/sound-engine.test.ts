@@ -193,7 +193,7 @@ describe('Web Audio Sound Engine & Real Action Wiring', () => {
     const appSource = readProjectFile('src/App.tsx');
     expect(appSource).toContain('data-testid="mobile-bottom-nav"');
     expect(appSource).toContain('grid-cols-4');
-    expect(appSource).toContain('data-testid="header-sound-mute-toggle"');
+    expect(appSource).not.toContain('data-testid="header-sound-mute-toggle"');
     expect(appSource).toContain('initSoundGestureListener()');
     expect(appSource).toContain('setSoundQuietHoursSchedule(data.schedule)');
     expect(appSource).toContain("play('victory')");

@@ -759,5 +759,27 @@ describe('Shared callGemini() 503 Resilience, Model Fallback & Circuit Breaker',
       GEMINI_MODELS.flashLite,
     ]);
   });
+
+  it('passes an abortSignal and fails over to flashLite when primary times out', async () => {
+    geminiMock.generateContent
+      .mockRejectedValueOnce(new Error('Gemini 3a_vision_identify timed out after 12000ms'))
+      .mockResolvedValueOnce({ text: '{"isPlantDetected":true,"commonName":"Tulsi"}' });
+
+    const res = await callGemini({
+      step: '3a_vision_identify',
+      mode: 'multimodal',
+      perAttemptTimeoutMs: 12_000,
+      deadlineMs: 20_000,
+      contents: 'Identify plant',
+    });
+
+    expect(res.model).toBe(GEMINI_MODELS.flashLite);
+    expect(res.usedFallbackModel).toBe(true);
+    const firstConfig = (geminiMock.generateContent.mock.calls[0]?.[0] as {
+      config?: { abortSignal?: AbortSignal };
+    })?.config;
+    expect(firstConfig?.abortSignal).toBeDefined();
+    expect(firstConfig?.abortSignal).toBeInstanceOf(AbortSignal);
+  });
 });
 

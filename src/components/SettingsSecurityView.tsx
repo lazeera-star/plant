@@ -6,10 +6,12 @@ import {
   BellOff,
   Check,
   CheckCircle2,
+  Compass,
   Download,
   FileText,
   KeyRound,
   LogOut,
+  MapPin,
   Moon,
   PlusSquare,
   RefreshCw,
@@ -22,6 +24,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { sanitizeClientErrorMessage } from '../lib/apiClient';
 import { SUPPORTED_LANGUAGES } from '../i18n';
 import {
   fetchWebPushServerConfig,
@@ -38,6 +41,7 @@ import {
   resolveMobileNotificationUiState,
 } from '../lib/mobileNotificationPlatform';
 import { play, useSoundPreferences } from '../lib/sound';
+import { formatDateTime12h } from '../lib/timeFormat';
 import { isDemoAuthUser } from '../lib/demoAuth';
 import {
   updateSupabasePassword,
@@ -50,6 +54,7 @@ import type {
   ThemePreference,
   UserProfile,
   UserSchedule,
+  WeatherCacheEntry,
 } from '../types';
 import { EmergencyCaretakerPanel } from './EmergencyCaretakerPanel';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -71,6 +76,10 @@ interface SettingsSecurityViewProps {
   schedule: UserSchedule | null;
   tasks?: CareTask[];
   vacationMode?: boolean;
+  weatherCache?: WeatherCacheEntry | null;
+  weatherBusy?: boolean;
+  weatherError?: string | null;
+  onRefreshWeather?: (opts?: { lat?: number; lon?: number; city?: string; forceRefresh?: boolean }) => Promise<unknown>;
   onSaveOwnerName: (fullName: string) => Promise<unknown>;
   onChangeLanguage: (lang: SupportedLanguage) => Promise<void>;
   onChangeTheme: (theme: ThemePreference) => Promise<void>;
@@ -95,6 +104,10 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
   schedule,
   tasks = [],
   vacationMode = false,
+  weatherCache,
+  weatherBusy = false,
+  weatherError = null,
+  onRefreshWeather,
   onSaveOwnerName,
   onChangeLanguage,
   onChangeTheme,
@@ -109,6 +122,12 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
   const { t } = useTranslation();
   const isHi = language === 'hi';
   const { muted, volume, isQuietHoursNow, setMuted, setVolume } = useSoundPreferences();
+
+  const savedLocationLabel = (profile?.homeCity || weatherCache?.locationLabel || '').trim();
+  const [cityInput, setCityInput] = useState(savedLocationLabel);
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const [locationMsg, setLocationMsg] = useState<string | null>(null);
+  const [locationErr, setLocationErr] = useState<string | null>(null);
 
   const [myNameInput, setMyNameInput] = useState(ownerName);
   const [nameBusy, setNameBusy] = useState(false);
@@ -154,6 +173,12 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
   useEffect(() => {
     setMyNameInput(ownerName);
   }, [ownerName]);
+
+  useEffect(() => {
+    if (savedLocationLabel) {
+      setCityInput(savedLocationLabel);
+    }
+  }, [savedLocationLabel]);
 
   useEffect(() => {
     void refreshPassiveNotificationState();
@@ -445,9 +470,108 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
     }
   };
 
+  const handleSaveCityLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onRefreshWeather) return;
+    const trimmed = cityInput.trim();
+    if (!trimmed) {
+      play('error');
+      setLocationErr(isHi ? 'कृपया शहर का नाम लिखें।' : 'Please enter a city name.');
+      setLocationMsg(null);
+      return;
+    }
+    setLocationErr(null);
+    setLocationMsg(null);
+    const result = (await onRefreshWeather({ city: trimmed, forceRefresh: true })) as
+      | WeatherCacheEntry
+      | null
+      | undefined;
+    if (result && typeof result === 'object') {
+      play('taskDone');
+      setCityInput(result.locationLabel || trimmed);
+      setLocationMsg(
+        isHi
+          ? `स्थान सहेजा गया: ${result.locationLabel || trimmed}`
+          : `Location saved: ${result.locationLabel || trimmed}`,
+      );
+    } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      play('taskDone');
+      setLocationMsg(
+        isHi
+          ? `शहर सहेजा गया (${trimmed}) — ऑनलाइन होने पर मौसम अपडेट होगा।`
+          : `Location saved (${trimmed}) — weather will sync when online.`,
+      );
+    } else {
+      play('error');
+    }
+  };
+
+  const handleUseBrowserGps = () => {
+    if (!onRefreshWeather) return;
+    setLocationErr(null);
+    setLocationMsg(null);
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      play('error');
+      setLocationErr(
+        isHi
+          ? 'GPS स्थान के लिए सुरक्षित HTTPS कनेक्शन आवश्यक है। कृपया ऊपर शहर का नाम दर्ज करें।'
+          : 'GPS requires a secure HTTPS connection. Enter your city name above instead.',
+      );
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      play('error');
+      setLocationErr(
+        isHi
+          ? 'इस ब्राउज़र में GPS उपलब्ध नहीं है। कृपया अपना शहर दर्ज करें।'
+          : 'GPS location is unavailable in this browser. Enter your city name instead.',
+      );
+      return;
+    }
+    setGpsBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        void Promise.resolve(
+          onRefreshWeather({
+            lat: pos.coords.latitude,
+            lon: pos.coords.longitude,
+            forceRefresh: true,
+          }),
+        )
+          .then((res) => {
+            const resolved = res as WeatherCacheEntry | null | undefined;
+            if (resolved && typeof resolved === 'object') {
+              play('taskDone');
+              setCityInput(resolved.locationLabel || '');
+              setLocationMsg(
+                isHi
+                  ? `GPS स्थान सहेजा गया: ${resolved.locationLabel}`
+                  : `GPS location saved: ${resolved.locationLabel}`,
+              );
+            }
+          })
+          .finally(() => setGpsBusy(false));
+      },
+      (geoErr) => {
+        setGpsBusy(false);
+        play('error');
+        setLocationErr(
+          geoErr.code === 1
+            ? isHi
+              ? 'लोकेशन अनुमति अस्वीकार की गई। कृपया ऊपर शहर का नाम दर्ज करें।'
+              : 'Location permission was denied. Enter your city name above instead.'
+            : isHi
+            ? 'GPS से स्थान प्राप्त नहीं हो सका। कृपया ऊपर शहर का नाम दर्ज करें।'
+            : 'Could not detect GPS coordinates. Enter your city name above instead.',
+        );
+      },
+      { enableHighAccuracy: false, timeout: 8000 },
+    );
+  };
+
   return (
-    <div className="space-y-6 sm:space-y-8 max-w-5xl">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-3.5 sm:space-y-8 max-w-5xl">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
         <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#123524] dark:text-[#F3EFE6]">
           {t('settings.title')}
         </h1>
@@ -455,16 +579,17 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
       </div>
 
       {/* Language & Theme */}
-      <section className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 grid sm:grid-cols-2 gap-6">
+      <section className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 grid sm:grid-cols-2 gap-4 sm:gap-6">
         <div>
           <label className="block text-xs font-semibold text-[#123524] dark:text-[#F3EFE6] mb-2">
             {t('settings.language')}
           </label>
-          <div className="flex flex-wrap gap-2">
+          <div role="group" aria-label={t('settings.language')} className="flex flex-wrap gap-2">
             {SUPPORTED_LANGUAGES.map((l) => (
               <button
                 key={l.code}
                 type="button"
+                aria-pressed={language === l.code}
                 onClick={() => void onChangeLanguage(l.code)}
                 className={`rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
                   language === l.code
@@ -482,11 +607,12 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
           <label className="block text-xs font-semibold text-[#123524] dark:text-[#F3EFE6] mb-2">
             {t('settings.theme')}
           </label>
-          <div className="flex flex-wrap gap-2">
+          <div role="group" aria-label={t('settings.theme')} className="flex flex-wrap gap-2">
             {(['system', 'light', 'dark'] as ThemePreference[]).map((tm) => (
               <button
                 key={tm}
                 type="button"
+                aria-pressed={theme === tm}
                 onClick={() => void onChangeTheme(tm)}
                 className={`rounded-xl px-4 py-2 text-xs font-semibold min-h-[48px] transition-colors ${
                   theme === tm
@@ -501,11 +627,160 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
         </div>
       </section>
 
+      {/* Location & Local Weather */}
+      {onRefreshWeather && (
+        <section
+          aria-label={isHi ? 'स्थान और मौसम' : 'Location & Weather'}
+          data-testid="settings-location-section"
+          className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3 sm:space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2.5">
+            <div className="space-y-1 min-w-0">
+              <div className="flex items-center gap-2 text-[#123524] dark:text-[#9BB39E]">
+                <MapPin className="w-4 h-4 shrink-0" />
+                <h2 className="font-display text-lg sm:text-xl font-semibold text-[#123524] dark:text-[#F3EFE6]">
+                  {isHi ? 'मेरा स्थान और स्थानीय मौसम' : 'Garden Location & Weather'}
+                </h2>
+              </div>
+              <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">
+                {savedLocationLabel
+                  ? isHi
+                    ? `सहेजा गया स्थान: ${savedLocationLabel}${weatherCache ? ` (${weatherCache.currentTempC}°C)` : ''}`
+                    : `Saved location: ${savedLocationLabel}${weatherCache ? ` (${weatherCache.currentTempC}°C)` : ''}`
+                  : isHi
+                  ? 'पानी देने और धूप के सुझावों के लिए अपना शहर सहेजें या GPS उपयोग करें।'
+                  : 'Save your city or use GPS once — Plantify remembers it for local watering tips.'}
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => void handleSaveCityLocation(e)}
+            className="flex flex-col sm:flex-row sm:items-end gap-2.5 sm:gap-3"
+          >
+            <div className="flex-1 min-w-0">
+              <label
+                htmlFor="settings-city-input"
+                className="block text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] mb-1.5"
+              >
+                {isHi ? 'शहर चुनें या बदलें' : 'City or locality'}
+              </label>
+              <input
+                id="settings-city-input"
+                type="text"
+                value={cityInput}
+                onChange={(e) => setCityInput(e.target.value)}
+                placeholder={isHi ? 'जैसे बेंगलुरु, दिल्ली, मुंबई' : 'Enter city name (e.g. Bengaluru, Mumbai, Pune)'}
+                className="w-full rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] px-3.5 py-2.5 text-sm text-[#1D2923] dark:text-[#F3EFE6] min-h-[48px]"
+              />
+            </div>
+
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+              <button
+                type="submit"
+                disabled={weatherBusy || gpsBusy || !cityInput.trim()}
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 rounded-xl bg-[#123524] px-4 py-2.5 text-xs font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] transition-colors min-h-[48px] disabled:opacity-60 whitespace-nowrap"
+              >
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>{weatherBusy && !gpsBusy ? t('common.loading') : t('common.save')}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="settings-use-gps-btn"
+                disabled={weatherBusy || gpsBusy}
+                onClick={handleUseBrowserGps}
+                className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-[#E4EAD9]/75 dark:bg-[#223028] px-4 py-2.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9] dark:hover:bg-[#2B3C32] transition-colors min-h-[48px] disabled:opacity-60 whitespace-nowrap"
+              >
+                <Compass className="w-4 h-4 shrink-0" />
+                <span>{gpsBusy ? (isHi ? 'खोज रहा है...' : 'Locating...') : isHi ? 'GPS से चुनें' : 'Use GPS'}</span>
+              </button>
+            </div>
+          </form>
+
+          {weatherCache && (
+            <div
+              data-testid="settings-weather-details"
+              className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5 sm:p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#123524] dark:text-[#F3EFE6]">
+                    {weatherCache.currentCondition} · {weatherCache.locationLabel}
+                  </p>
+                  <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                    Open-Meteo · {formatDateTime12h(weatherCache.fetchedAt, language)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="settings-refresh-weather-btn"
+                  disabled={weatherBusy || gpsBusy}
+                  onClick={() => void onRefreshWeather({ forceRefresh: true })}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]/60 min-h-[44px] disabled:opacity-60 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${weatherBusy ? 'animate-spin' : ''}`} />
+                  <span>{isHi ? 'मौसम ताज़ा करें' : 'Refresh weather'}</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-2.5">
+                <div className="rounded-xl bg-white dark:bg-[#1A231E] border border-[#DED7C6]/80 dark:border-[#2A3830] p-2.5 sm:p-3">
+                  <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                    {isHi ? 'तापमान' : 'Temp'}
+                  </p>
+                  <p className="mt-0.5 font-mono-tabular text-base sm:text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                    {weatherCache.currentTempC}°C
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white dark:bg-[#1A231E] border border-[#DED7C6]/80 dark:border-[#2A3830] p-2.5 sm:p-3">
+                  <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                    {isHi ? 'नमी' : 'Humidity'}
+                  </p>
+                  <p className="mt-0.5 font-mono-tabular text-base sm:text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                    {weatherCache.currentHumidity}%
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white dark:bg-[#1A231E] border border-[#DED7C6]/80 dark:border-[#2A3830] p-2.5 sm:p-3">
+                  <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                    {isHi ? 'बारिश' : 'Rain'}
+                  </p>
+                  <p className="mt-0.5 font-mono-tabular text-base sm:text-lg font-semibold text-[#123524] dark:text-[#9BB39E]">
+                    {weatherCache.currentPrecipitationChance}%
+                  </p>
+                </div>
+                <div className="rounded-xl bg-white dark:bg-[#1A231E] border border-[#DED7C6]/80 dark:border-[#2A3830] p-2.5 sm:p-3">
+                  <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">UV</p>
+                  <p className="mt-0.5 font-mono-tabular text-base sm:text-lg font-semibold text-[#C26A4A]">
+                    {weatherCache.currentUvIndex}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {locationMsg && (
+            <p role="status" className="text-xs font-medium text-[#123524] dark:text-[#A9CBB2]">
+              {locationMsg}
+            </p>
+          )}
+          {(locationErr || weatherError) && (
+            <p role="alert" className="text-xs font-medium text-[#B34B2D] dark:text-[#F4A088]">
+              {locationErr ||
+                sanitizeClientErrorMessage(
+                  weatherError || '',
+                  isHi ? 'मौसम स्थान सहेजा नहीं जा सका।' : 'Could not update weather location right now.',
+                )}
+            </p>
+          )}
+        </section>
+      )}
+
       {/* Sounds & Haptics (Toggle + Volume Slider only) */}
       <section
         aria-label={isHi ? 'ध्वनि और हैप्टिक सेटिंग्स' : 'Sounds & Haptics'}
         data-testid="settings-sounds-section"
-        className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3 sm:space-y-4"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
@@ -554,7 +829,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
         </div>
 
         {/* Master Volume Slider */}
-        <div className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-4 space-y-2">
+        <div className="rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5 sm:p-4 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <label htmlFor="settings-sound-volume" className="font-semibold text-[#123524] dark:text-[#F3EFE6]">
               {isHi ? 'मास्टर वॉल्यूम' : 'Master volume'}
@@ -591,7 +866,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
       <section
         aria-label={isHi ? 'नोटिफ़िकेशन सेटिंग्स' : 'Notifications'}
         data-testid="settings-notifications-section"
-        className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3 sm:space-y-4"
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
@@ -889,7 +1164,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
       {/* Profile ("My name") — strictly separate from Emergency Caretaker */}
       <section
         aria-label={isHi ? 'प्रोफ़ाइल' : 'Profile'}
-        className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4"
+        className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3 sm:space-y-4"
       >
         <div className="flex items-center gap-2 text-[#123524] dark:text-[#9BB39E]">
           <UserRound className="w-4 h-4 shrink-0" />
@@ -903,7 +1178,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
             : 'Used for your dashboard greeting and the owner line in WhatsApp handoff messages (kept separate from your emergency caretaker).'}
         </p>
 
-        <form onSubmit={(e) => void handleSaveMyName(e)} className="flex flex-col sm:flex-row sm:items-end gap-3">
+        <form onSubmit={(e) => void handleSaveMyName(e)} className="flex flex-col sm:flex-row sm:items-end gap-2.5 sm:gap-3">
           <div className="flex-1 min-w-0">
             <label
               htmlFor="settings-my-name-input"
@@ -949,7 +1224,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
       />
 
       {/* Editable Daily Routine */}
-      <section className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-5 sm:p-6">
+      <section className="rounded-2xl sm:rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5 sm:p-6">
         <RoutineOnboarding
           ownerId={user.id}
           initialProfile={profile}
@@ -960,7 +1235,7 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
       </section>
 
       {/* Account, Privacy, Export & Delete */}
-      <section className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-5">
+      <section className="rounded-2xl sm:rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3.5 sm:space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 text-[#123524] dark:text-[#9BB39E]">
             <ShieldCheck className="w-5 h-5 shrink-0" />

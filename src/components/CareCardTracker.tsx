@@ -37,7 +37,7 @@ export const CareCardTracker: React.FC<CareCardTrackerProps> = ({
     <section
       aria-label={isHi ? 'देखभाल स्टैम्प कार्ड' : 'Care Stamp Card'}
       data-testid="care-card-tracker"
-      className="relative rounded-2xl border border-[#D8DEC9] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-3.5"
+      className="relative rounded-2xl border border-[#D8DEC9] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-3 sm:space-y-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">

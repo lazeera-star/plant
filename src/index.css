@@ -68,16 +68,16 @@
 }
 
 .bottom-nav-spacer {
-  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px));
 }
 
 .offline-above-nav,
 .toast-above-nav {
-  bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+  bottom: calc(4.85rem + env(safe-area-inset-bottom, 0px));
 }
 
 .toast-above-offline {
-  bottom: calc(9.25rem + env(safe-area-inset-bottom, 0px));
+  bottom: calc(10.25rem + env(safe-area-inset-bottom, 0px));
 }
 
 @media (max-width: 767px) {
@@ -90,16 +90,16 @@
 
 @media (max-height: 480px) and (orientation: landscape) {
   .bottom-nav-spacer {
-    padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
   }
 
   .offline-above-nav,
   .toast-above-nav {
-    bottom: calc(3.85rem + env(safe-area-inset-bottom, 0px));
+    bottom: calc(4.1rem + env(safe-area-inset-bottom, 0px));
   }
 
   .toast-above-offline {
-    bottom: calc(7.75rem + env(safe-area-inset-bottom, 0px));
+    bottom: calc(8.75rem + env(safe-area-inset-bottom, 0px));
   }
 
   [data-testid="mobile-bottom-nav"] button {
@@ -162,6 +162,41 @@
   mask-composite: intersect;
 }
 
+.stamp-album-scalloped {
+  position: relative;
+  background-color: #FAF7EF;
+  padding: 10px;
+  border-radius: 4px;
+  --stamp-hole: 5.5px;
+  --stamp-pitch: 14px;
+  -webkit-mask-image:
+    radial-gradient(circle var(--stamp-hole) at calc(var(--stamp-pitch) / 2) 0, transparent 95%, #000 100%),
+    radial-gradient(circle var(--stamp-hole) at calc(var(--stamp-pitch) / 2) 100%, transparent 95%, #000 100%),
+    radial-gradient(circle var(--stamp-hole) at 0 calc(var(--stamp-pitch) / 2), transparent 95%, #000 100%),
+    radial-gradient(circle var(--stamp-hole) at 100% calc(var(--stamp-pitch) / 2), transparent 95%, #000 100%);
+  -webkit-mask-size:
+    var(--stamp-pitch) 100%,
+    var(--stamp-pitch) 100%,
+    100% var(--stamp-pitch),
+    100% var(--stamp-pitch);
+  -webkit-mask-position: top left, bottom left, top left, top right;
+  -webkit-mask-repeat: repeat-x, repeat-x, repeat-y, repeat-y;
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle var(--stamp-hole) at calc(var(--stamp-pitch) / 2) 0, transparent 95%, #000 100%),
+    radial-gradient(circle var(--stamp-hole) at calc(var(--stamp-pitch) / 2) 100%, transparent 95%, #000 100%),
+    radial-gradient(circle var(--stamp-hole) at 0 calc(var(--stamp-pitch) / 2), transparent 95%, #000 100%),
+    radial-gradient(circle var(--stamp-hole) at 100% calc(var(--stamp-pitch) / 2), transparent 95%, #000 100%);
+  mask-size:
+    var(--stamp-pitch) 100%,
+    var(--stamp-pitch) 100%,
+    100% var(--stamp-pitch),
+    100% var(--stamp-pitch);
+  mask-position: top left, bottom left, top left, top right;
+  mask-repeat: repeat-x, repeat-x, repeat-y, repeat-y;
+  mask-composite: intersect;
+}
+
 @media (hover: hover) {
   .stamp-card-interactive:hover {
     transform: translate3d(0, -6px, 0);
@@ -180,7 +215,8 @@ html.dark .stamp-card-interactive {
   filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.42));
 }
 
-html.dark .stamp-card-perforated {
+html.dark .stamp-card-perforated,
+html.dark .stamp-album-scalloped {
   background-color: #24332A;
 }
 

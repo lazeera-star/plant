@@ -209,6 +209,7 @@ export const catalogSearchBodySchema = z
     query: z.string().trim().min(1, 'Enter a plant name to search.').max(120),
     language: LANGUAGE_ENUM.optional(),
     environmentNote: optionalTrimmedString(200),
+    preferLiveSearch: z.boolean().optional(),
   })
   .strict();
 

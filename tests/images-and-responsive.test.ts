@@ -12,10 +12,23 @@ import {
   resolvePlantImageServer,
 } from '../server/plantImages.ts';
 import { securityHeadersMiddleware } from '../server/security.ts';
+import {
+  BotanicalStampArtwork,
+  pickBotanicalArchetype,
+} from '../src/components/BotanicalStampArtwork.tsx';
 import { BotanicalFallbackIllustration, PlantImage } from '../src/components/PlantImage.tsx';
+import { BotanicalAmbientBackground } from '../src/components/BotanicalAmbientBackground.tsx';
+import {
+  ALL_QUICK_LOG_CARE_TYPES,
+  DashboardView,
+  buildQuickCareTaskForToday,
+  getQuickCareOptionsForPlant,
+} from '../src/components/DashboardView.tsx';
 import { PlantCatalogBrowser } from '../src/components/PlantCatalogBrowser.tsx';
 import { PlantProfileView } from '../src/components/PlantProfileView.tsx';
+import { SelectableListMenu } from '../src/components/SelectableListMenu.tsx';
 import { PLANTS_CATALOG_SEED } from '../src/data/plantsCatalogSeed.ts';
+import { resolveRestoredWeatherLocation } from '../src/hooks/useSupabasePlantify.ts';
 import i18n from '../src/i18n/index.ts';
 import {
   clearClientPlantImageCache,
@@ -515,7 +528,8 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
 
     const calendarSource = readProjectFile('src/components/CalendarView.tsx');
     expect(calendarSource).toContain('p-2.5 sm:p-4');
-    expect(calendarSource).toContain('max-w-full sm:max-w-[180px]');
+    expect(calendarSource).toContain('grid-cols-1 sm:grid-cols-2 gap-2.5');
+    expect(calendarSource).toContain('SelectableListMenu');
   });
 
   it('prevents fixed bottom banner/toast overlap, narrow card clipping, and 320px horizontal crowding', () => {
@@ -537,8 +551,8 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
     expect(appSource).toContain('offsetAboveOffline=');
 
     const stampCard = readProjectFile('src/components/PostageStampPlantCard.tsx');
-    expect(stampCard).toContain('h-[520px] min-[375px]:h-[504px] sm:h-[468px]');
-    expect(stampCard).toContain('h-[144px] min-[375px]:h-[156px] sm:h-[172px]');
+    expect(stampCard).toContain('h-[536px] min-[375px]:h-[516px] sm:h-[468px]');
+    expect(stampCard).toContain('h-[148px] min-[375px]:h-[158px] sm:h-[172px]');
 
     const dashboardSource = readProjectFile('src/components/DashboardView.tsx');
     expect(dashboardSource).toContain('grid-cols-1 min-[360px]:grid-cols-2');
@@ -562,6 +576,491 @@ describe('Responsive mobile-first polish (320px - 1440px & landscape)', () => {
       const content = readProjectFile(file);
       expect(content).not.toMatch(/(?<!sm:)min-w-\[2[0-9]{2}px\]/);
     }
+  });
+
+  it('keeps Plant Profile, Schedule, Header, Bottom Nav, and Routine tabs accessible and non-overlapping in EN and Hindi', async () => {
+    const profileSource = readProjectFile('src/components/PlantProfileView.tsx');
+    expect(profileSource).toContain('data-testid="plant-profile-tablist"');
+    expect(profileSource).toContain('flex-nowrap lg:flex-wrap items-center gap-1.5 sm:gap-2 p-1.5');
+    expect(profileSource).toContain('snap-x snap-mandatory scroll-px-1.5 no-scrollbar');
+
+    const plannerSource = readProjectFile('src/components/DailyPlannerView.tsx');
+    expect(plannerSource).toContain('flex-nowrap lg:flex-wrap items-center gap-1.5 sm:gap-2 p-1.5');
+    expect(plannerSource).toContain('snap-x snap-mandatory scroll-px-1.5 no-scrollbar');
+
+    const calendarSource = readProjectFile('src/components/CalendarView.tsx');
+    expect(calendarSource).toContain('testId="calendar-plant-filter"');
+    expect(calendarSource).toContain('testId="calendar-type-filters"');
+    expect(calendarSource).toContain('SelectableListMenu');
+
+    const dashboardSource = readProjectFile('src/components/DashboardView.tsx');
+    expect(dashboardSource).toContain('px-2.5 min-[375px]:px-4 py-2 text-xs font-semibold min-h-[44px] min-w-0 whitespace-nowrap');
+    expect(dashboardSource).toContain('flex-1 min-[400px]:flex-initial');
+
+    const identifySource = readProjectFile('src/components/IdentifyPlantView.tsx');
+    expect(identifySource).toContain('inline-grid grid-cols-2 gap-1.5');
+    expect(identifySource).toContain('px-2.5 min-[375px]:px-4 py-2 text-xs font-semibold min-h-[48px] min-w-0 whitespace-nowrap');
+
+    const appSource = readProjectFile('src/App.tsx');
+    expect(appSource).toContain('grid grid-cols-4 items-stretch gap-1 px-2 py-1');
+    expect(appSource).toContain('min-h-[52px] min-w-0 px-1 py-1.5 gap-1');
+
+    const routineSource = readProjectFile('src/components/RoutineOnboarding.tsx');
+    expect(routineSource).not.toContain('min-h-[38px]');
+    expect(routineSource).not.toContain('min-h-[36px]');
+
+    // Render PlantProfileView in Hindi to verify 6 sub-tabs render with role="tab" & snap-start
+    const prevLang = i18n.language;
+    await i18n.changeLanguage('hi');
+    try {
+      const samplePlant: Plant = {
+        id: 'pl-hi-tabs',
+        ownerId: 'u-1',
+        commonName: 'Tulsi',
+        scientificName: 'Ocimum tenuiflorum',
+        confirmedLocation: 'Balcony',
+        indoorOutdoor: 'outdoor',
+        growthStage: 'mature',
+        createdAt: '2026-12-01T00:00:00Z',
+      };
+      const hiProfileHtml = renderToStaticMarkup(
+        React.createElement(
+          I18nextProvider,
+          { i18n },
+          React.createElement(PlantProfileView, {
+            plant: samplePlant,
+            profile: {
+              ownerId: 'u-1',
+              plantId: 'pl-hi-tabs',
+              wateringIntervalDays: 2,
+              sunlight: 'Bright sunlight',
+              fertilizingIntervalDays: 30,
+              pruningIntervalDays: 45,
+              pestInspectionDays: 14,
+            },
+            tasks: [],
+            healthEntries: [],
+            language: 'hi',
+            onBack: () => {},
+            onUpdateProfile: async () => {},
+            onRefreshResearch: async () => {},
+            onDeletePlant: async () => {},
+            onAddHealthEntry: async () => {},
+            onToggleHealthResolved: async () => {},
+            onDeleteHealthEntry: async () => {},
+            onCompleteTask: async () => {},
+          }),
+        ),
+      );
+
+      expect(hiProfileHtml).toContain('role="tablist"');
+      expect(hiProfileHtml.match(/role="tab"/g)?.length).toBe(6);
+      expect(hiProfileHtml).toContain('snap-start');
+    } finally {
+      await i18n.changeLanguage(prevLang);
+    }
+  });
+
+  it('persists saved location, moves full weather & sound into Settings, places theme toggle beside EN/हिन्दी in header, streamlines Botanical Studio & bottom Lv.1 tracker, adds Voice search to Catalog, and renders unique botanical stamps', () => {
+    const restoredFromPrefs = resolveRestoredWeatherLocation(
+      {
+        homeCity: 'Bengaluru',
+        weatherLocation: {
+          label: 'Bengaluru',
+          lat: 12.9716,
+          lon: 77.5946,
+          source: 'gps',
+          updatedAt: '2026-12-17T00:00:00Z',
+        },
+      },
+      null,
+    );
+    expect(restoredFromPrefs).toMatchObject({
+      label: 'Bengaluru',
+      lat: 12.9716,
+      lon: 77.5946,
+      source: 'gps',
+    });
+
+    const restoredFromCityOnly = resolveRestoredWeatherLocation({ homeCity: 'Pune' }, null);
+    expect(restoredFromCityOnly?.label).toBe('Pune');
+    expect(restoredFromCityOnly?.source).toBe('city');
+
+    const dashboardHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nextProvider,
+        { i18n },
+        React.createElement(DashboardView, {
+          language: 'en',
+          plants: [],
+          plantRows: [],
+          dueTodayPlants: [],
+          profileRow: null,
+          careProfiles: {},
+          tasks: [],
+          schedule: null,
+          todayStr: '2026-12-17',
+          careCard: { stamps: 2, coins: 15, completedCards: 0, lastStampedAt: null },
+          recentCoinBurst: null,
+          homeCity: 'Bengaluru',
+          weatherCache: {
+            ownerId: 'u-1',
+            locationLabel: 'Bengaluru',
+            latitude: 12.9716,
+            longitude: 77.5946,
+            timezone: 'Asia/Kolkata',
+            currentTempC: 26,
+            currentHumidity: 62,
+            currentPrecipitationChance: 10,
+            currentUvIndex: 5,
+            currentWeatherCode: 1,
+            currentCondition: 'Partly cloudy',
+            fetchedAt: '2026-12-17T05:00:00Z',
+            expiresAt: '2026-12-17T06:00:00Z',
+            daily: [],
+          },
+          levelInfo: {
+            level: 1,
+            titleEn: 'Seedling Sprout',
+            titleHi: 'नन्हा अंकुर',
+            totalXp: 25,
+            currentLevelMinXp: 0,
+            nextLevelMinXp: 100,
+            xpIntoLevel: 25,
+            xpNeededForNext: 100,
+            progressPct: 25,
+            isMaxLevel: false,
+          },
+          onNavigate: () => {},
+          onOpenPlant: () => {},
+          onCompleteTask: async () => {},
+          onWaterPlantWithStamp: async () => {},
+          onReassignRoom: () => {},
+          onSaveCaretaker: async () => {},
+        }),
+      ),
+    );
+    expect(dashboardHtml).toContain('data-testid="dashboard-location-temp"');
+    expect(dashboardHtml).toContain('Bengaluru · 26°C');
+    expect(dashboardHtml).toContain('data-testid="studio-my-plants-btn"');
+    expect(dashboardHtml).toContain('data-testid="studio-scan-plant-btn"');
+    expect(dashboardHtml).toContain('data-testid="bottom-progress-tracker"');
+    expect(dashboardHtml).toContain('Lv.1');
+    expect(dashboardHtml).not.toContain('Garden Weather Metrics');
+    expect(dashboardHtml).not.toContain('Set city');
+    expect(dashboardHtml).not.toContain('Enter city name');
+
+    const appSource = readProjectFile('src/App.tsx');
+    expect(appSource).not.toContain('data-testid="header-level-chip"');
+    expect(appSource).not.toContain('data-testid="header-sound-mute-toggle"');
+    const headerSlice = appSource.slice(appSource.indexOf('<header'), appSource.indexOf('</header>'));
+    expect(headerSlice).toContain('data-testid="dashboard-theme-toggle"');
+    // Light/Dark button sits directly before the EN / हिन्दी toggle inside header
+    const themeIdx = headerSlice.indexOf('data-testid="dashboard-theme-toggle"');
+    const langIdx = headerSlice.indexOf("aria-label={t('settings.language')}");
+    expect(themeIdx).toBeGreaterThan(-1);
+    expect(langIdx).toBeGreaterThan(themeIdx);
+
+    const settingsSource = readProjectFile('src/components/SettingsSecurityView.tsx');
+    expect(settingsSource).toContain('data-testid="settings-location-section"');
+    expect(settingsSource).toContain('data-testid="settings-weather-details"');
+    expect(settingsSource).toContain('data-testid="settings-refresh-weather-btn"');
+    expect(settingsSource).toContain('id="settings-city-input"');
+    expect(settingsSource).toContain('data-testid="settings-use-gps-btn"');
+    expect(settingsSource).toContain('space-y-3.5 sm:space-y-8');
+    expect(settingsSource).toContain('p-3.5 sm:p-6');
+
+    const dashboardSource = readProjectFile('src/components/DashboardView.tsx');
+    expect(dashboardSource).toContain('space-y-3.5 sm:space-y-6');
+    expect(dashboardSource).toContain('p-3.5 sm:p-5');
+    expect(dashboardSource).toContain('stamp-album-scalloped');
+    expect(dashboardSource).toContain('BotanicalStampArtwork');
+    expect(dashboardSource).not.toContain('handleUseBrowserGps');
+    expect(dashboardSource).not.toContain('onOpenVoiceHelper');
+
+    const catalogSource = readProjectFile('src/components/PlantCatalogBrowser.tsx');
+    expect(catalogSource).toContain('data-testid="catalog-voice-search-btn"');
+    expect(catalogSource).toContain('startVoiceCapture');
+
+    // Distinct botanical archetypes across species for unique illustrated postage stamps
+    const archetypes = new Set([
+      pickBotanicalArchetype('Monstera', 'Monstera deliciosa'),
+      pickBotanicalArchetype('Tulsi', 'Ocimum tenuiflorum'),
+      pickBotanicalArchetype('Snake Plant', 'Dracaena trifasciata'),
+      pickBotanicalArchetype('Areca Palm', 'Dypsis lutescens'),
+      pickBotanicalArchetype('Rose', 'Rosa chinensis'),
+      pickBotanicalArchetype('Pothos', 'Epipremnum aureum'),
+      pickBotanicalArchetype('Aloe Vera', 'Aloe vera'),
+      pickBotanicalArchetype('Boston Fern', 'Nephrolepis exaltata'),
+    ]);
+    expect(archetypes.size).toBe(8);
+
+    const stampHtml = renderToStaticMarkup(
+      React.createElement(BotanicalStampArtwork, {
+        commonName: 'Monstera',
+        scientificName: 'Monstera deliciosa',
+        testId: 'test-monstera-stamp',
+      }),
+    );
+    expect(stampHtml).toContain('data-stamp-archetype="monstera"');
+    expect(stampHtml).toContain('<svg');
+  });
+
+  it('uses clean SelectableListMenu list selectors instead of cramped multi-option chip strips', () => {
+    const singleListHtml = renderToStaticMarkup(
+      React.createElement(SelectableListMenu, {
+        testId: 'test-plant-selector',
+        ariaLabel: 'Filter by plant',
+        value: 'all',
+        onChange: () => {},
+        options: [
+          { value: 'all', label: 'All plants', count: 3 },
+          { value: 'p1', label: 'Tulsi' },
+          { value: 'p2', label: 'Monstera' },
+        ],
+      }),
+    );
+    expect(singleListHtml).toContain('data-testid="test-plant-selector"');
+    expect(singleListHtml).toContain('aria-haspopup="listbox"');
+    expect(singleListHtml).toContain('All plants');
+    expect(singleListHtml).toContain('>3<');
+
+    const multiListHtml = renderToStaticMarkup(
+      React.createElement(SelectableListMenu, {
+        multiple: true,
+        testId: 'test-room-selector',
+        ariaLabel: 'Filter by room',
+        selectedValues: ['living_room', 'balcony'],
+        allValue: 'all',
+        onToggle: () => {},
+        onClearAll: () => {},
+        options: [
+          { value: 'all', label: 'All', count: 5 },
+          { value: 'living_room', label: 'Living Room', count: 2 },
+          { value: 'balcony', label: 'Balcony', count: 1 },
+        ],
+      }),
+    );
+    expect(multiListHtml).toContain('data-testid="test-room-selector"');
+    expect(multiListHtml).toContain('Living Room + 1');
+    expect(multiListHtml).toContain('>3<');
+
+    const selectableMenuSource = readProjectFile('src/components/SelectableListMenu.tsx');
+    expect(selectableMenuSource).not.toMatch(/(?<!sm:)min-w-\[2[0-9]{2}px\]/);
+    expect(selectableMenuSource).toContain('min-h-[48px]');
+    expect(selectableMenuSource).toContain('role="listbox"');
+    expect(selectableMenuSource).toContain('role="option"');
+
+    for (const file of [
+      'src/components/CalendarView.tsx',
+      'src/components/DashboardView.tsx',
+      'src/components/PlantsCollectionView.tsx',
+      'src/components/PlantCatalogBrowser.tsx',
+      'src/components/IdentifyPlantView.tsx',
+      'src/components/PlantHistoryFrequencyChart.tsx',
+    ]) {
+      const content = readProjectFile(file);
+      expect(content).toContain('SelectableListMenu');
+      expect(content).not.toMatch(/(?<!sm:)min-w-\[2[0-9]{2}px\]/);
+    }
+
+    const assistantSource = readProjectFile('src/components/PlantAssistantView.tsx');
+    expect(assistantSource).toContain('role="list"');
+    expect(assistantSource).toContain('role="listitem"');
+    expect(assistantSource).not.toContain('flex-nowrap lg:flex-wrap gap-2 overflow-x-auto');
+
+    const voiceSource = readProjectFile('src/components/VoiceAssistantModal.tsx');
+    expect(voiceSource).toContain('role="list"');
+    expect(voiceSource).toContain('role="listitem"');
+    expect(voiceSource).not.toContain('flex-nowrap lg:flex-wrap gap-2 overflow-x-auto');
+  });
+
+  it('removes the Browse by Plant Type tips block from catalog and adds a subtle, responsive 3D botanical background', () => {
+    const catalogHtml = renderToStaticMarkup(
+      React.createElement(PlantCatalogBrowser, {
+        language: 'en',
+        catalogItems: PLANTS_CATALOG_SEED.slice(0, 6),
+        liveSearchBusy: false,
+        liveSearchError: null,
+        onClearSearchError: () => {},
+        onSearchCatalog: async () => ({ item: PLANTS_CATALOG_SEED[0], cached: true }),
+        onAddMultiplePlants: async () => [],
+        onDone: () => {},
+        onBack: () => {},
+      }),
+    );
+    expect(catalogHtml).toContain('data-testid="catalog-category-filter"');
+    expect(catalogHtml).not.toContain('Browse by Plant Type');
+    expect(catalogHtml).not.toContain('Sun Hours');
+    expect(catalogHtml).not.toContain('Watering Habit');
+    expect(catalogHtml).not.toContain('Soil &amp; Pot');
+
+    const catalogSource = readProjectFile('src/components/PlantCatalogBrowser.tsx');
+    expect(catalogSource).not.toContain('activeCategoryTips');
+    expect(catalogSource).not.toContain('getPlantTypeCareTips');
+
+    const bgHtml = renderToStaticMarkup(
+      React.createElement(BotanicalAmbientBackground, { theme: 'light' }),
+    );
+    expect(bgHtml).toContain('data-testid="botanical-3d-background"');
+    expect(bgHtml).toContain('aria-hidden="true"');
+    expect(bgHtml).toContain('pointer-events-none');
+    expect(bgHtml).toContain('fixed inset-0 z-0');
+
+    const bgSource = readProjectFile('src/components/BotanicalAmbientBackground.tsx');
+    expect(bgSource).toContain('prefers-reduced-motion: reduce');
+    expect(bgSource).toContain('RoomEnvironment');
+    expect(bgSource).toContain('detectSoftwareWebGL');
+    expect(bgSource).toContain('renderer.dispose()');
+    expect(bgSource).not.toMatch(/(?<!sm:)min-w-\[2[0-9]{2}px\]/);
+
+    const appSource = readProjectFile('src/App.tsx');
+    expect(appSource).toContain('BotanicalAmbientBackground');
+    expect(appSource).not.toContain('backdrop-blur-sm');
+    expect(appSource).not.toContain('backdrop-blur-md');
+  });
+
+  it('renders a Dashboard quick-action Log Care button and builds today watering/fertilizing tasks cleanly', () => {
+    const samplePlant: Plant = {
+      id: 'pl-quick-1',
+      ownerId: 'u-1',
+      commonName: 'Tulsi',
+      scientificName: 'Ocimum tenuiflorum',
+      confirmedLocation: 'Balcony',
+      indoorOutdoor: 'outdoor',
+      growthStage: 'mature',
+      createdAt: '2026-12-01T00:00:00Z',
+    };
+
+    const existingFertTask = {
+      id: 'task-fert-existing',
+      ownerId: 'u-1',
+      plantId: 'pl-quick-1',
+      plantName: 'Tulsi',
+      roomLocation: 'Balcony',
+      taskType: 'fertilizing' as const,
+      scheduledDate: '2026-12-17',
+      recommendedTime: '09:00',
+      estimatedMinutes: 5,
+      instructions: 'Apply balanced liquid fertilizer',
+      status: 'pending' as const,
+      priority: 'medium' as const,
+      needsExternalHelp: false,
+      weatherAdjusted: false,
+    };
+
+    // Reuses active pending fertilizing task when present
+    const reused = buildQuickCareTaskForToday({
+      plant: samplePlant,
+      displayName: 'Tulsi',
+      taskType: 'fertilizing',
+      today: '2026-12-17',
+      existingTasks: [existingFertTask],
+    });
+    expect(reused.id).toBe('task-fert-existing');
+    expect(reused.taskType).toBe('fertilizing');
+
+    // Creates a clean ad-hoc fertilizing task for today when no pending task exists
+    const created = buildQuickCareTaskForToday({
+      plant: samplePlant,
+      displayName: 'Tulsi',
+      taskType: 'fertilizing',
+      today: '2026-12-17',
+      existingTasks: [],
+      customNote: 'Used organic vermicompost',
+    });
+    expect(created.id).toBe('quick-fertilizing-pl-quick-1-2026-12-17');
+    expect(created.taskType).toBe('fertilizing');
+    expect(created.scheduledDate).toBe('2026-12-17');
+    expect(created.plantId).toBe('pl-quick-1');
+    expect(created.customNote).toBe('Used organic vermicompost');
+
+    // Supports diverse plant care needs (misting, pruning, pest check, repotting, etc.)
+    const pruningTask = buildQuickCareTaskForToday({
+      plant: samplePlant,
+      displayName: 'Tulsi',
+      taskType: 'pruning',
+      today: '2026-12-17',
+      existingTasks: [],
+    });
+    expect(pruningTask.taskType).toBe('pruning');
+    expect(pruningTask.estimatedMinutes).toBeGreaterThan(0);
+
+    // Tailors care options per plant: tropical fern elevates misting vs succulent aloe deprioritizes misting
+    const fernPlant: Plant = {
+      ...samplePlant,
+      id: 'pl-fern',
+      commonName: 'Boston Fern',
+      scientificName: 'Nephrolepis exaltata',
+      indoorOutdoor: 'indoor',
+    };
+    const aloePlant: Plant = {
+      ...samplePlant,
+      id: 'pl-aloe',
+      commonName: 'Aloe Vera',
+      scientificName: 'Aloe barbadensis miller',
+      indoorOutdoor: 'indoor',
+    };
+    const fernOptions = getQuickCareOptionsForPlant({
+      plant: fernPlant,
+      tasks: [],
+      today: '2026-12-17',
+      language: 'en',
+    });
+    const aloeOptions = getQuickCareOptionsForPlant({
+      plant: aloePlant,
+      tasks: [
+        {
+          ...existingFertTask,
+          id: 'task-pest-aloe',
+          plantId: 'pl-aloe',
+          plantName: 'Aloe Vera',
+          taskType: 'pest_inspection',
+        },
+      ],
+      today: '2026-12-17',
+      language: 'en',
+    });
+
+    expect(fernOptions.map((o) => o.taskType)).toHaveLength(ALL_QUICK_LOG_CARE_TYPES.length);
+    const fernMist = fernOptions.find((o) => o.taskType === 'misting');
+    const aloeMist = aloeOptions.find((o) => o.taskType === 'misting');
+    const aloeSoil = aloeOptions.find((o) => o.taskType === 'soil_inspection');
+    expect(fernMist?.recommended).toBe(true);
+    expect(aloeMist?.recommended).toBe(false);
+    expect(aloeMist?.hint.toLowerCase()).toContain('succulent');
+    expect(aloeSoil?.recommended).toBe(true);
+    // Due task for Aloe rises first
+    expect(aloeOptions[0]?.taskType).toBe('pest_inspection');
+    expect(aloeOptions[0]?.dueNow).toBe(true);
+
+    const dashboardHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nextProvider,
+        { i18n },
+        React.createElement(DashboardView, {
+          language: 'en',
+          plants: [samplePlant],
+          plantRows: [],
+          dueTodayPlants: [],
+          profileRow: null,
+          careProfiles: {},
+          tasks: [],
+          schedule: null,
+          todayStr: '2026-12-17',
+          careCard: { stamps: 2, completedCards: 0, coins: 20, lastStampedAt: null },
+          recentCoinBurst: null,
+          onNavigate: () => {},
+          onOpenPlant: () => {},
+          onCompleteTask: async () => {},
+          onWaterPlantWithStamp: async () => {},
+          onReassignRoom: () => {},
+          onSaveCaretaker: async () => {},
+        }),
+      ),
+    );
+    expect(dashboardHtml).toContain('data-testid="dashboard-quick-log-btn"');
+    expect(dashboardHtml).toContain('Log Care');
   });
 });
 

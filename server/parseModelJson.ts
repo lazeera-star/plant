@@ -2,13 +2,22 @@ import { z } from 'zod';
 import { GeminiServiceError } from './geminiErrors.ts';
 
 /**
- * Strips ```json ... ``` or ``` ... ``` markdown fences around model output.
+ * Strips ```json ... ``` or ``` ... ``` markdown fences around model output,
+ * including when prose appears before or after the fenced block.
  */
 export function stripCodeFences(raw: string): string {
-  const trimmed = String(raw || '').trim();
-  const fenced = /^```(?:json|JSON)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
-  if (fenced) {
-    return fenced[1].trim();
+  const trimmed = String(raw || '').replace(/^\uFEFF/, '').trim();
+  const fullFenced = /^```(?:json|JSON)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
+  if (fullFenced) {
+    return fullFenced[1].trim();
+  }
+  const embeddedJsonFence = /```(?:json|JSON)\s*\n?([\s\S]*?)\n?```/i.exec(trimmed);
+  if (embeddedJsonFence) {
+    return embeddedJsonFence[1].trim();
+  }
+  const embeddedGenericFence = /```\s*\n?([\s\S]*?)\n?```/.exec(trimmed);
+  if (embeddedGenericFence && embeddedGenericFence[1].includes('{')) {
+    return embeddedGenericFence[1].trim();
   }
   return trimmed
     .replace(/```(?:json|JSON)?/gi, '')
@@ -17,43 +26,67 @@ export function stripCodeFences(raw: string): string {
 }
 
 /**
- * Extracts the first balanced `{ ... }` JSON object from arbitrary text/prose,
+ * Extracts balanced `{ ... }` JSON object candidates from arbitrary text/prose,
  * respecting JSON string literals and escaped quotes.
  */
-export function extractFirstBalancedJsonObject(raw: string): string | null {
-  const cleaned = stripCodeFences(raw);
-  const start = cleaned.indexOf('{');
-  if (start === -1) return null;
+function extractBalancedJsonCandidates(text: string): string[] {
+  const out: string[] = [];
+  let idx = 0;
 
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
+  while (idx < text.length) {
+    const start = text.indexOf('{', idx);
+    if (start === -1) break;
 
-  for (let i = start; i < cleaned.length; i++) {
-    const ch = cleaned[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let end = -1;
+
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
       }
-      continue;
+
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
     }
 
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth++;
-    } else if (ch === '}') {
-      depth--;
-      if (depth === 0) {
-        return cleaned.slice(start, i + 1);
-      }
+    if (end !== -1) {
+      out.push(text.slice(start, end + 1));
+      idx = end + 1;
+    } else {
+      break;
     }
   }
-  return null;
+
+  return out;
+}
+
+export function extractFirstBalancedJsonObject(raw: string): string | null {
+  const cleaned = stripCodeFences(raw);
+  const fencedCandidates = extractBalancedJsonCandidates(cleaned);
+  if (fencedCandidates.length > 0) {
+    return fencedCandidates[0];
+  }
+  const rawCandidates = extractBalancedJsonCandidates(String(raw || ''));
+  return rawCandidates[0] ?? null;
 }
 
 /**
@@ -71,17 +104,82 @@ export const confidenceSchema = z.preprocess(
   z.number().min(0).max(1),
 );
 
+function repairCommonJsonSyntaxIssues(jsonText: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < jsonText.length; i++) {
+    const ch = jsonText[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+        out += ch;
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        out += '\\r';
+      } else if (ch === '\t') {
+        out += '\\t';
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < jsonText.length && /\s/.test(jsonText[j])) {
+        j += 1;
+      }
+      if (j < jsonText.length && (jsonText[j] === '}' || jsonText[j] === ']')) {
+        continue;
+      }
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+function tryParseJsonCandidate(candidateJson: string): unknown {
+  try {
+    return JSON.parse(candidateJson);
+  } catch {
+    return JSON.parse(repairCommonJsonSyntaxIssues(candidateJson));
+  }
+}
+
 export function parseModelJsonSync<T extends z.ZodTypeAny>(
   rawText: string,
   schema: T,
 ): z.infer<T> {
-  const trimmed = String(rawText || '').trim();
+  const trimmed = String(rawText || '').replace(/^\uFEFF/, '').trim();
   if (!trimmed) {
     throw new GeminiServiceError(502, 'EMPTY_RESPONSE', 'Model returned an empty response.');
   }
 
-  const candidateJson = extractFirstBalancedJsonObject(trimmed);
-  if (!candidateJson) {
+  const cleaned = stripCodeFences(trimmed);
+  const candidates = [
+    ...extractBalancedJsonCandidates(cleaned),
+    ...(cleaned !== trimmed ? extractBalancedJsonCandidates(trimmed) : []),
+  ];
+  const uniqueCandidates = Array.from(new Set(candidates));
+
+  if (uniqueCandidates.length === 0) {
     throw new GeminiServiceError(
       502,
       'PARSE_FAILURE',
@@ -90,10 +188,21 @@ export function parseModelJsonSync<T extends z.ZodTypeAny>(
   }
 
   let parsedRaw: unknown;
-  try {
-    parsedRaw = JSON.parse(candidateJson);
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : 'Syntax error';
+  let parsedOk = false;
+  let lastSyntaxErr: unknown = null;
+
+  for (const candidate of uniqueCandidates) {
+    try {
+      parsedRaw = tryParseJsonCandidate(candidate);
+      parsedOk = true;
+      break;
+    } catch (err) {
+      lastSyntaxErr = err;
+    }
+  }
+
+  if (!parsedOk) {
+    const detail = lastSyntaxErr instanceof Error ? lastSyntaxErr.message : 'Syntax error';
     throw new GeminiServiceError(502, 'PARSE_FAILURE', `Invalid JSON syntax: ${detail}`);
   }
 

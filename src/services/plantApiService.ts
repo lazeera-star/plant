@@ -125,6 +125,7 @@ export async function askPlantHelperChat(params: {
 export async function searchPlantCatalogApi(params: {
   query: string;
   language: SupportedLanguage;
+  preferLiveSearch?: boolean;
 }): Promise<{
   item?: PlantCatalogItem;
   provider?: string;

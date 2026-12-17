@@ -386,7 +386,7 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
   };
 
   return (
-    <div className="max-w-4xl mx-auto space-y-5">
+    <div className="max-w-4xl mx-auto space-y-4 sm:space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
@@ -405,7 +405,7 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
             if (autoSpeak) handleStopAudio();
             setAutoSpeak((v) => !v);
           }}
-          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold min-h-[40px] ${
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold min-h-[44px] ${
             autoSpeak
               ? 'border-[#1F4E3D] bg-[#EBF0EA] dark:bg-[#223028] text-[#1F4E3D] dark:text-[#D9E5DC]'
               : 'border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#526057] dark:text-[#B9C5BD]'
@@ -425,22 +425,28 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
       </div>
 
       {/* Quick Starter Prompts */}
-      <div className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-1">
+      <div
+        role="list"
+        aria-label={language === 'hi' ? 'सुझाए गए प्रश्न' : 'Suggested questions'}
+        className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] divide-y divide-[#E4DDD0]/70 dark:divide-[#2A3830] overflow-hidden"
+      >
         {Array.isArray(samplePrompts) &&
           samplePrompts.map((q, i) => (
             <button
               key={i}
               type="button"
+              role="listitem"
               disabled={loading}
               onClick={() => void sendQuestion(q)}
-              className="shrink-0 sm:shrink rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3.5 py-2 text-xs text-[#1D2923] dark:text-[#F3EFE6] hover:border-[#1F4E3D] transition-colors disabled:opacity-50 min-h-[44px]"
+              className="w-full text-left px-3.5 py-2.5 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] hover:bg-[#FAF8F3] dark:hover:bg-[#1E2A23] transition-colors disabled:opacity-50 min-h-[44px] flex items-center justify-between gap-2"
             >
-              {q}
+              <span className="leading-snug">{q}</span>
+              <Send className="w-3.5 h-3.5 shrink-0 text-[#526057] dark:text-[#9BB39E]" aria-hidden="true" />
             </button>
           ))}
       </div>
 
-      <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-4 min-h-[340px] sm:min-h-[380px] flex flex-col justify-between">
+      <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-4 min-h-[260px] sm:min-h-[360px] flex flex-col justify-between">
         <div className="space-y-3.5 sm:space-y-4 overflow-y-auto max-h-[52dvh] sm:max-h-[500px] pr-1">
           {messages.length === 0 && (
             <div className="py-8 sm:py-10 text-center space-y-2">
@@ -479,7 +485,7 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
                     <button
                       type="button"
                       onClick={() => handlePlayPauseMessage(m)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold min-h-[44px] sm:min-h-[34px] transition-colors ${
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold min-h-[44px] lg:min-h-[34px] transition-colors ${
                         isThisPlaying
                           ? 'border-[#1F4E3D] bg-[#EBF0EA] dark:bg-[#223028] text-[#1F4E3D] dark:text-[#D9E5DC]'
                           : 'border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] text-[#1F4E3D] dark:text-[#9BB39E] hover:border-[#1F4E3D]'
@@ -507,7 +513,7 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
                       <button
                         type="button"
                         onClick={handleStopAudio}
-                        className="inline-flex items-center gap-1 rounded-xl border border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#3A211A] px-3 py-1.5 text-xs font-semibold text-[#C26A4A] min-h-[44px] sm:min-h-[34px]"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#C26A4A]/40 bg-[#FDF2EE] dark:bg-[#3A211A] px-3 py-1.5 text-xs font-semibold text-[#C26A4A] min-h-[44px] lg:min-h-[34px]"
                       >
                         <Square className="w-3 h-3 fill-current" />
                         <span>{t('voice.stopSpeaking')}</span>
@@ -554,7 +560,7 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
                           href={s.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 text-xs font-medium text-[#1F4E3D] dark:text-[#9BB39E] hover:underline min-h-[36px]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 text-xs font-medium text-[#1F4E3D] dark:text-[#9BB39E] hover:underline min-h-[44px] lg:min-h-[36px]"
                         >
                           <span>{s.publisher || s.title}</span>
                           <ExternalLink className="w-3 h-3 shrink-0" />
@@ -598,7 +604,7 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
               <button
                 type="button"
                 onClick={() => void sendQuestion(lastQuestion)}
-                className="rounded-lg border border-[#D97706]/40 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold min-h-[40px]"
+                className="rounded-lg border border-[#D97706]/40 bg-white dark:bg-[#1A231E] px-3 py-1.5 text-xs font-semibold min-h-[44px]"
               >
                 {language === 'hi' ? 'फिर से प्रयास करें' : 'Try again'}
               </button>
@@ -618,7 +624,7 @@ export const PlantAssistantView: React.FC<PlantAssistantViewProps> = ({
             e.preventDefault();
             void sendQuestion(input);
           }}
-          className="flex flex-col sm:flex-row sm:flex-wrap gap-2 pt-3 border-t border-[#E4DDD0] dark:border-[#2A3830]"
+          className="flex flex-col sm:flex-row sm:flex-wrap gap-2.5 sm:gap-2 pt-3.5 sm:pt-3 border-t border-[#E4DDD0] dark:border-[#2A3830]"
         >
           <div className="flex items-center gap-2 w-full sm:w-auto">
             <button

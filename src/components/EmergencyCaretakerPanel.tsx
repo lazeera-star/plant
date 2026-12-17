@@ -205,9 +205,9 @@ export const EmergencyCaretakerPanel: React.FC<EmergencyCaretakerPanelProps> = (
   return (
     <section
       aria-label={isHi ? 'आपातकालीन केयरटेकर WhatsApp अपडेट' : 'Emergency Caretaker WhatsApp Update'}
-      className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-5"
+      className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-6 space-y-3 sm:space-y-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-2.5 sm:gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 text-[#123524] dark:text-[#9BB39E]">
             <MessageSquare className="w-4 h-4 shrink-0" />

@@ -1,11 +1,14 @@
 import type {
   CareTask,
   Plant,
+  PlantCareProfile,
   PlantHealthEntry,
   PlantScanRecord,
   SupportedLanguage,
   TaskHistoryEntry,
+  WeatherCacheEntry,
 } from '../types.ts';
+import { evaluateLocationLightFit, inferLightNeedFromText } from './homeLocations.ts';
 import type { SoundPackId } from './sound.ts';
 import { addDaysToYYYYMMDD } from './supabase.ts';
 
@@ -305,8 +308,9 @@ export interface StreakSummary {
 }
 
 export interface PlantHappinessInfo {
-  score: number; // 45..100 (always positive, never 0)
-  tier: 'thriving' | 'happy' | 'needs_boost';
+  score: number | null; // null when unassessed (no recorded condition data yet)
+  assessed: boolean;
+  tier: 'thriving' | 'happy' | 'needs_boost' | 'needs_attention' | 'unassessed';
   labelEn: string;
   labelHi: string;
   messageEn: string;
@@ -1003,7 +1007,7 @@ export function computeBadges(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Plant Happiness Bar (Positive-Only, Encouraging Recovery Messages)
+// Dynamic Plant Health & Condition Status (Evidence-Based, Never Fake Thriving)
 // ---------------------------------------------------------------------------
 
 export function computePlantHappiness(params: {
@@ -1011,61 +1015,306 @@ export function computePlantHappiness(params: {
   careLogs?: TaskHistoryEntry[];
   careTask?: CareTask;
   nextDueDate?: string;
+  healthEntries?: PlantHealthEntry[];
+  plantScans?: PlantScanRecord[];
+  careProfile?: PlantCareProfile;
+  weatherCache?: WeatherCacheEntry | null;
   todayStr: string;
 }): PlantHappinessInfo {
-  const { plant, careLogs = [], careTask, nextDueDate, todayStr } = params;
+  const {
+    plant,
+    careLogs = [],
+    careTask,
+    nextDueDate,
+    healthEntries = [],
+    plantScans = [],
+    careProfile,
+    weatherCache,
+    todayStr,
+  } = params;
   const effectiveDue = careTask?.scheduledDate || nextDueDate || '';
+  const taskIsDoneOrSkipped = careTask?.status === 'completed' || careTask?.status === 'skipped';
 
   let daysOverdue = 0;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(effectiveDue) && /^\d{4}-\d{2}-\d{2}$/.test(todayStr)) {
+  if (
+    !taskIsDoneOrSkipped &&
+    /^\d{4}-\d{2}-\d{2}$/.test(effectiveDue) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(todayStr)
+  ) {
     const dueMs = Date.parse(`${effectiveDue}T12:00:00Z`);
     const todayMs = Date.parse(`${todayStr}T12:00:00Z`);
     if (Number.isFinite(dueMs) && Number.isFinite(todayMs) && todayMs > dueMs) {
       daysOverdue = Math.round((todayMs - dueMs) / 86400000);
     }
   }
+  if (!taskIsDoneOrSkipped && careTask?.status === 'overdue') {
+    daysOverdue = Math.max(1, daysOverdue);
+  }
+  const dueTodayPending = !taskIsDoneOrSkipped && effectiveDue === todayStr;
 
-  const plantLogs = careLogs.filter(
+  const plantCareLogs = careLogs.filter(
     (l) => l.plantId === plant.id && l.outcome === 'completed',
   );
-  const recentBonus = Math.min(12, plantLogs.length * 3);
+  const hasRecordedCareAction =
+    plantCareLogs.length > 0 ||
+    Boolean(
+      plant.lastWateredDate ||
+        plant.lastWateredAt ||
+        plant.lastFertilizedDate ||
+        plant.lastPrunedDate ||
+        plant.lastMistedDate ||
+        plant.lastRepottedDate ||
+        plant.lastPestCheckDate ||
+        careTask?.status === 'completed',
+    );
 
-  // Positive-only baseline: 88 when on time, gently eases down (never below 48)
-  let score = 88 + recentBonus;
-  if (effectiveDue === todayStr && careTask?.status !== 'completed') {
-    score = Math.min(score, 80);
-  } else if (daysOverdue > 0) {
-    score = Math.max(48, 78 - Math.min(30, daysOverdue * 7));
+  // Health logs for this plant
+  const plantHealth = healthEntries.filter((h) => h.plantId === plant.id);
+  const unresolvedHealth = plantHealth.filter((h) => !h.resolved);
+  const resolvedHealth = plantHealth.filter((h) => h.resolved);
+
+  // Leaf diagnosis scans for this plant (identify-only scans do not assess leaf health)
+  const plantDiagnoseScans = plantScans
+    .filter((s) => s.plantId === plant.id && s.mode === 'diagnose')
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const latestScan = plantDiagnoseScans[0];
+  const latestScanHealthy = Boolean(latestScan && latestScan.category === 'healthy');
+  const latestScanHasIssue = Boolean(
+    latestScan &&
+      ((latestScan.category && latestScan.category !== 'healthy') ||
+        (latestScan.likelyIssue &&
+          latestScan.likelyIssue.trim().toLowerCase() !== 'healthy' &&
+          latestScan.category !== 'healthy')),
+  );
+
+  // Environment light & weather match
+  const hasLocationAndLight = Boolean(
+    plant.confirmedLocation?.trim() && careProfile?.sunlight?.trim(),
+  );
+  const lightFit = hasLocationAndLight
+    ? evaluateLocationLightFit(
+        plant.confirmedLocation,
+        inferLightNeedFromText(careProfile!.sunlight),
+        plant.commonName,
+      )
+    : null;
+  const isLightMismatch = lightFit?.fitStatus === 'mismatch';
+
+  const isOutdoorSpot =
+    plant.indoorOutdoor === 'outdoor' ||
+    /balcony|terrace|garden|patio|outdoor/i.test(plant.confirmedLocation || '');
+  const isHeatStressRisk = Boolean(
+    weatherCache &&
+      isOutdoorSpot &&
+      weatherCache.currentTempC >= 37 &&
+      plant.lastWateredDate !== todayStr,
+  );
+  const isHeavyRainRisk = Boolean(
+    weatherCache &&
+      isOutdoorSpot &&
+      (weatherCache.currentPrecipitationChance >= 75 ||
+        (weatherCache.currentPrecipitationMm ?? 0) >= 8),
+  );
+  const isMildWeather = Boolean(
+    weatherCache && weatherCache.currentTempC >= 16 && weatherCache.currentTempC <= 31,
+  );
+
+  const hasRealConditionData =
+    plantHealth.length > 0 ||
+    plantDiagnoseScans.length > 0 ||
+    hasRecordedCareAction ||
+    daysOverdue > 0 ||
+    isLightMismatch ||
+    isHeatStressRisk;
+
+  if (!hasRealConditionData) {
+    return {
+      score: null,
+      assessed: false,
+      tier: 'unassessed',
+      labelEn: 'Needs check',
+      labelHi: 'जांच बाकी',
+      messageEn: 'Not assessed yet — log watering or run a leaf check.',
+      messageHi: 'अभी जांच नहीं हुई — पानी दर्ज करें या पत्तियों की जांच करें।',
+    };
   }
-  score = Math.max(48, Math.min(100, Math.round(score)));
+
+  let score = 68;
+
+  if (hasRecordedCareAction) {
+    const careBonus = Math.min(
+      16,
+      Math.max(4, plantCareLogs.length * 5 + (plant.lastWateredDate || plant.lastWateredAt ? 4 : 0)),
+    );
+    score += careBonus;
+  } else {
+    score -= 6;
+  }
+
+  if (latestScanHealthy && unresolvedHealth.length === 0) {
+    score += 8;
+  }
+  if (resolvedHealth.length > 0 && unresolvedHealth.length === 0) {
+    score += 5;
+  }
+
+  if (lightFit?.fitStatus === 'optimal') {
+    score += 6;
+  } else if (isLightMismatch) {
+    score -= 18;
+  }
+
+  if (isHeatStressRisk) {
+    score -= 10;
+  } else if (isHeavyRainRisk && dueTodayPending) {
+    score -= 4;
+  } else if (isMildWeather && hasRecordedCareAction) {
+    score += 4;
+  }
+
+  if (daysOverdue > 0) {
+    score -= Math.min(34, daysOverdue * 8);
+  } else if (dueTodayPending) {
+    score -= 6;
+  }
+
+  for (const issue of unresolvedHealth) {
+    if (issue.severity === 'high') score -= 36;
+    else if (issue.severity === 'moderate') score -= 24;
+    else score -= 12;
+  }
+
+  if (latestScanHasIssue && unresolvedHealth.length === 0 && latestScan) {
+    if (!latestScan.treatmentApplied) {
+      if (latestScan.severity === 'high') score -= 32;
+      else if (latestScan.severity === 'moderate') score -= 20;
+      else score -= 10;
+    } else {
+      if (latestScan.severity === 'high') score -= 16;
+      else if (latestScan.severity === 'moderate') score -= 10;
+      else score -= 6;
+    }
+  }
+
+  const hasUnresolvedHigh =
+    unresolvedHealth.some((h) => h.severity === 'high') ||
+    (latestScanHasIssue && !latestScan?.treatmentApplied && latestScan?.severity === 'high');
+  const hasUnresolvedModerate =
+    unresolvedHealth.some((h) => h.severity === 'moderate') ||
+    (latestScanHasIssue && !latestScan?.treatmentApplied && latestScan?.severity === 'moderate');
+
+  if (hasUnresolvedHigh) score = Math.min(score, 46);
+  else if (hasUnresolvedModerate) score = Math.min(score, 58);
+
+  if (isLightMismatch) score = Math.min(score, 66);
+  if (daysOverdue >= 3) score = Math.min(score, 62);
+
+  // Without any health scan/log or multiple care completions, avoid jumping straight to Thriving
+  const hasVerifiedHealthOrCareHabit =
+    latestScanHealthy ||
+    resolvedHealth.length > 0 ||
+    plantCareLogs.length >= 2;
+  if (!hasVerifiedHealthOrCareHabit) {
+    score = Math.min(score, 80);
+  }
+
+  score = Math.max(15, Math.min(100, Math.round(score)));
+
+  const buildReasonMessages = () => {
+    if (unresolvedHealth.length > 0 || latestScanHasIssue) {
+      return {
+        en: 'Active leaf or health issue logged — inspect leaves & follow care steps.',
+        hi: 'पत्तियों या स्वास्थ्य की सक्रिय समस्या दर्ज है — जांच कर देखभाल करें।',
+      };
+    }
+    if (daysOverdue > 0) {
+      return {
+        en: `Watering is ${daysOverdue}d overdue — check soil moisture soon.`,
+        hi: `पानी ${daysOverdue} दिन बाकी है — जल्द मिट्टी की नमी जांचें।`,
+      };
+    }
+    if (isLightMismatch) {
+      return {
+        en: 'Spot light mismatch — consider moving closer to suitable light.',
+        hi: 'इस स्थान की रोशनी अनुकूल नहीं है — बेहतर रोशनी वाली जगह देखें।',
+      };
+    }
+    if (isHeatStressRisk) {
+      return {
+        en: `High heat (${Math.round(weatherCache!.currentTempC)}°C) outdoors — check soil dryness today.`,
+        hi: `बाहर तेज़ गर्मी (${Math.round(weatherCache!.currentTempC)}°C) — आज मिट्टी की नमी जांचें।`,
+      };
+    }
+    if (dueTodayPending) {
+      return {
+        en: 'Watering scheduled today — log once soil top feels dry.',
+        hi: 'आज पानी देने की बारी है — ऊपरी मिट्टी सूखी होने पर पानी दें।',
+      };
+    }
+    if (score >= 85) {
+      return {
+        en: 'Backed by consistent care logs, healthy checks, and good placement.',
+        hi: 'नियमित देखभाल लॉग, स्वस्थ जांच और सही स्थान के आधार पर बढ़िया स्थिति।',
+      };
+    }
+    return {
+      en:
+        plantHealth.length === 0 && plantDiagnoseScans.length === 0
+          ? 'Care logged — run a leaf scan occasionally to verify health.'
+          : 'Steady care rhythm — no active issues recorded.',
+      hi:
+        plantHealth.length === 0 && plantDiagnoseScans.length === 0
+          ? 'देखभाल दर्ज है — पूरी स्थिति जांचने के लिए कभी-कभी पत्तियों का स्कैन करें।'
+          : 'देखभाल संतुलित है — कोई सक्रिय समस्या दर्ज नहीं है।',
+    };
+  };
+
+  const msgs = buildReasonMessages();
+
+  if (score < 55 || hasUnresolvedHigh || hasUnresolvedModerate || daysOverdue >= 3) {
+    return {
+      score,
+      assessed: true,
+      tier: 'needs_attention',
+      labelEn: 'Needs attention',
+      labelHi: 'ध्यान ज़रूरी',
+      messageEn: msgs.en,
+      messageHi: msgs.hi,
+    };
+  }
+
+  if (score < 70 || isLightMismatch || daysOverdue > 0 || unresolvedHealth.length > 0 || latestScanHasIssue || isHeatStressRisk) {
+    return {
+      score,
+      assessed: true,
+      tier: 'needs_boost',
+      labelEn: 'Needs boost',
+      labelHi: 'ताज़गी ज़रूरी',
+      messageEn: msgs.en,
+      messageHi: msgs.hi,
+    };
+  }
 
   if (score >= 85) {
     return {
       score,
+      assessed: true,
       tier: 'thriving',
       labelEn: 'Thriving',
       labelHi: 'खिल रहा है',
-      messageEn: 'Right on rhythm — loving your care!',
-      messageHi: 'समय पर देखभाल से बहुत खुश है!',
+      messageEn: msgs.en,
+      messageHi: msgs.hi,
     };
   }
-  if (score >= 68) {
-    return {
-      score,
-      tier: 'happy',
-      labelEn: 'Happy',
-      labelHi: 'खुशहाल',
-      messageEn: 'Steady and content — ready whenever you are.',
-      messageHi: 'स्वस्थ और संतुलित — आपकी देखभाल से प्रसन्न।',
-    };
-  }
+
   return {
     score,
-    tier: 'needs_boost',
-    labelEn: 'Ready for a boost',
-    labelHi: 'ताज़गी के लिए तैयार',
-    messageEn: 'One gentle water will perk it right back up!',
-    messageHi: 'बस एक बार पानी देते ही फिर ताज़ा हो जाएगा!',
+    assessed: true,
+    tier: 'happy',
+    labelEn: 'Steady',
+    labelHi: 'संतुलित',
+    messageEn: msgs.en,
+    messageHi: msgs.hi,
   };
 }
 

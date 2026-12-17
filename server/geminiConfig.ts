@@ -5,6 +5,7 @@ import {
   GeminiServiceError,
   is503OverloadError,
 } from './geminiErrors.ts';
+import { isSafePublicHttpUrl, sanitizeText } from './security.ts';
 
 /**
  * Single ordered Free-Tier Gemini model fallback chain (no extra env vars):
@@ -150,6 +151,8 @@ export interface CallGeminiParams {
   maxRetries?: number;
   /** Overall deadline budget for all retries in milliseconds (default 22000ms). */
   deadlineMs?: number;
+  /** Optional cap for a single model attempt so a stalled primary fails over fast. */
+  perAttemptTimeoutMs?: number;
   logMeta?: Record<string, unknown>;
 }
 
@@ -217,12 +220,37 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
       activeModel,
     );
 
+    const remainingBudgetMs = Math.max(1_000, deadlineAt - nowImpl());
+    const attemptTimeoutMs = params.perAttemptTimeoutMs
+      ? Math.min(remainingBudgetMs, Math.max(1_000, params.perAttemptTimeoutMs))
+      : remainingBudgetMs;
+
+    const attemptController = new AbortController();
+    let attemptTimer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await ai.models.generateContent({
-        model: activeModel,
-        contents: params.contents as never,
-        ...(params.config ? { config: params.config as never } : {}),
+      const mergedConfig = {
+        ...(params.config || {}),
+        abortSignal: attemptController.signal,
+      };
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        attemptTimer = setTimeout(() => {
+          attemptController.abort();
+          reject(
+            new Error(
+              `Gemini ${params.step} (${activeModel}) timed out after ${attemptTimeoutMs}ms`,
+            ),
+          );
+        }, attemptTimeoutMs);
       });
+
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: activeModel,
+          contents: params.contents as never,
+          config: mergedConfig as never,
+        }),
+        timeoutPromise,
+      ]);
 
       // Success -> close/reset circuit breaker and log which model answered
       circuitState.consecutive503s = 0;
@@ -289,6 +317,11 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
             rawDetail: classified.rawDetail,
           });
         }
+      } else if (classified.code === 'NETWORK_ERROR' && modelIdx < modelChain.length - 1) {
+        modelIdx += 1;
+        console.info(
+          `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=NETWORK_ERROR`,
+        );
       }
 
       const isModel404 =
@@ -325,6 +358,13 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
         }
       }
 
+      if (classified.code === 'NETWORK_ERROR' && modelIdx < modelChain.length - 1) {
+        modelIdx += 1;
+        console.info(
+          `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=timeout_or_network`,
+        );
+      }
+
       // Never retry non-retryable errors (400, 401, 403, terminal 404, safety blocks)
       if (!classified.retryable || attempt >= maxRetries) {
         console.warn(
@@ -351,6 +391,10 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
       );
       if (delayMs > 0) {
         await sleepImpl(delayMs);
+      }
+    } finally {
+      if (attemptTimer !== undefined) {
+        clearTimeout(attemptTimer);
       }
     }
   }
@@ -483,3 +527,160 @@ export async function embedTextWithGemini(params: EmbedTextParams): Promise<Embe
   throw lastErr ?? new GeminiServiceError(503, 'SERVICE_BUSY', FRIENDLY_BUSY_MESSAGE, { retryable: true });
 }
 
+export interface GroundedWebSource {
+  title: string;
+  url: string;
+  publisher: string;
+  snippet: string;
+}
+
+export interface ExtractGroundedWebSourcesResult {
+  sources: GroundedWebSource[];
+  webSearchQueries: string[];
+}
+
+function resolveGroundedPublisher(rawUrl: string, rawTitle?: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.replace(/^www\./i, '');
+    if (host === 'vertexaisearch.cloud.google.com' && rawTitle) {
+      const cleanedTitle = sanitizeText(rawTitle, 140);
+      if (cleanedTitle) {
+        const splitSegments = cleanedTitle
+          .split(/\s+[|\-–—:]\s+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const domainLike = splitSegments.find((s) => /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(s));
+        if (domainLike) {
+          return sanitizeText(domainLike.replace(/^www\./i, ''), 80);
+        }
+        if (splitSegments.length > 1) {
+          return sanitizeText(splitSegments[splitSegments.length - 1], 80);
+        }
+        return sanitizeText(cleanedTitle, 80);
+      }
+    }
+    return sanitizeText(host, 80) || 'Botanical Source';
+  } catch {
+    return 'Botanical Source';
+  }
+}
+
+/**
+ * Unified extractor for Google Search grounding metadata across Gemini SDK responses.
+ * Parses groundingChunks, groundingSupports snippets, webSearchQueries, and url_citation
+ * annotations while strictly enforcing isSafePublicHttpUrl() and URL deduplication.
+ */
+export function extractGroundedWebSources(
+  response: unknown,
+  options?: { maxSources?: number; fallbackSummary?: string },
+): ExtractGroundedWebSourcesResult {
+  const maxSources = Math.max(1, Math.min(10, options?.maxSources ?? 6));
+  const fallbackSummary = sanitizeText(options?.fallbackSummary || '', 300);
+
+  const typed = (response && typeof response === 'object' ? response : {}) as {
+    candidates?: Array<{
+      groundingMetadata?: {
+        webSearchQueries?: unknown[];
+        groundingChunks?: Array<{ web?: { title?: string; uri?: string } }>;
+        groundingSupports?: Array<{
+          segment?: { text?: string };
+          groundingChunkIndices?: unknown[];
+        }>;
+      };
+      content?: {
+        parts?: Array<{
+          text?: string;
+          annotations?: Array<{
+            type?: string;
+            url?: string;
+            title?: string;
+            url_citation?: { url?: string; title?: string };
+          }>;
+        }>;
+      };
+    }>;
+  };
+
+  const candidate = typed.candidates?.[0];
+  const gm = candidate?.groundingMetadata;
+
+  const webSearchQueries = Array.isArray(gm?.webSearchQueries)
+    ? gm!.webSearchQueries
+        .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+        .map((q) => sanitizeText(q, 160))
+        .filter(Boolean)
+        .slice(0, 6)
+    : [];
+
+  // Map chunk index -> factual snippet fragments from groundingSupports
+  const chunkSnippets = new Map<number, string[]>();
+  if (Array.isArray(gm?.groundingSupports)) {
+    for (const support of gm!.groundingSupports) {
+      const segText = sanitizeText(support?.segment?.text || '', 220);
+      if (!segText || !Array.isArray(support?.groundingChunkIndices)) continue;
+      for (const rawIdx of support.groundingChunkIndices) {
+        const idx = typeof rawIdx === 'number' ? rawIdx : Number(rawIdx);
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        const list = chunkSnippets.get(idx) || [];
+        if (list.length < 2 && !list.includes(segText)) {
+          list.push(segText);
+          chunkSnippets.set(idx, list);
+        }
+      }
+    }
+  }
+
+  const byUrl = new Map<string, GroundedWebSource>();
+  const addSource = (rawUrl: unknown, rawTitle: unknown, rawSnippet?: string) => {
+    if (typeof rawUrl !== 'string') return;
+    const url = rawUrl.trim();
+    if (!url || !isSafePublicHttpUrl(url)) return;
+
+    const existing = byUrl.get(url);
+    const cleanSnippet = sanitizeText(rawSnippet || '', 360);
+    if (existing) {
+      if (!existing.snippet && cleanSnippet) {
+        existing.snippet = cleanSnippet;
+      }
+      return;
+    }
+    if (byUrl.size >= maxSources) return;
+
+    const titleText = typeof rawTitle === 'string' ? rawTitle : '';
+    const publisher = resolveGroundedPublisher(url, titleText);
+    const title = sanitizeText(titleText || publisher, 160) || publisher;
+    byUrl.set(url, {
+      title,
+      url,
+      publisher,
+      snippet: cleanSnippet || fallbackSummary,
+    });
+  };
+
+  if (Array.isArray(gm?.groundingChunks)) {
+    gm!.groundingChunks.forEach((chunk, idx) => {
+      const snippets = chunkSnippets.get(idx);
+      const combinedSnippet = snippets && snippets.length > 0 ? snippets.join(' ').slice(0, 360) : '';
+      addSource(chunk?.web?.uri, chunk?.web?.title, combinedSnippet);
+    });
+  }
+
+  if (byUrl.size < maxSources && Array.isArray(candidate?.content?.parts)) {
+    for (const part of candidate!.content!.parts!) {
+      if (!Array.isArray(part?.annotations)) continue;
+      for (const ann of part.annotations) {
+        const citUrl = ann?.url_citation?.url || ann?.url;
+        const citTitle = ann?.url_citation?.title || ann?.title;
+        if (citUrl) {
+          addSource(citUrl, citTitle);
+        }
+      }
+    }
+  }
+
+  return {
+    sources: Array.from(byUrl.values()),
+    webSearchQueries,
+  };
+}

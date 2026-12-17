@@ -1,12 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
+  diagnoseZodSchema,
+  identifyStep3aZodSchema,
   normalizeDiagnosisPayload,
   normalizeIdentificationPayload,
 } from '../server/vision.ts';
+import { parseModelJsonSync } from '../server/parseModelJson.ts';
+import {
+  lookupSeededPlantCatalogRow,
+  matchPlantCatalogEntry,
+} from '../server/supabaseCache.ts';
 import {
   isValidImageUpload,
   stripBase64DataUrlHeader,
 } from '../server/security.ts';
+import {
+  captureVideoFrame,
+  parseValidatedDataUrl,
+} from '../src/lib/imageUtils.ts';
 
 describe('Vision Identification & Disease/Deficiency Normalization', () => {
   it('strips data:image/jpeg;base64, headers before server validation and inlineData pass-through', () => {
@@ -16,6 +28,132 @@ describe('Vision Identification & Disease/Deficiency Normalization', () => {
     expect(stripped.startsWith('data:')).toBe(false);
     expect(isValidImageUpload('image/jpeg', raw)).toBe(true);
     expect(isValidImageUpload('image/jpeg', stripped)).toBe(true);
+  });
+
+  it('validates client data URLs by actual MIME and rejects zero-dimension or unready video feeds', () => {
+    const parsedPng = parseValidatedDataUrl(
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dcAAAAASUVORK5CYII=',
+    );
+    expect(parsedPng).not.toBeNull();
+    expect(parsedPng?.mimeType).toBe('image/png');
+    expect(parsedPng?.bytes).toBeGreaterThan(0);
+
+    expect(parseValidatedDataUrl('data:image/jpeg;base64,abc')).toBeNull();
+    expect(parseValidatedDataUrl('data:text/plain;base64,aGVsbG8gd29ybGQhIQ==')).toBeNull();
+
+    const unreadyVideo = {
+      readyState: 1,
+      videoWidth: 0,
+      videoHeight: 0,
+    } as unknown as HTMLVideoElement;
+    expect(() => captureVideoFrame(unreadyVideo)).toThrow(/warming up/i);
+  });
+
+  it('parses fenced Gemini JSON with trailing commas and handles string booleans safely', () => {
+    const raw = `Here is the identification:\n\`\`\`json
+{
+  "isPlantDetected": "false",
+  "identified": "false",
+  "confidence": 0.12,
+  "explanation": "Coffee mug on a desk.",
+}
+\`\`\``;
+    const parsed = parseModelJsonSync(raw, z.record(z.string(), z.unknown()));
+    expect(parsed.explanation).toBe('Coffee mug on a desk.');
+
+    const normalized = normalizeIdentificationPayload(parsed, 'gemini-4-hydrogen');
+    expect(normalized.isPlantDetected).toBe(false);
+    expect(normalized.identified).toBe(false);
+
+    const omittedIdentified = normalizeIdentificationPayload(
+      {
+        isPlantDetected: true,
+        commonName: 'Holy Basil',
+        scientificName: 'Ocimum tenuiflorum',
+        confidence: 0.89,
+      },
+      'gemini-4-hydrogen',
+    );
+    expect(omittedIdentified.identified).toBe(true);
+  });
+
+  it('survives stray braces in prose, raw newlines inside JSON strings, null fields, and float/zero numbers', () => {
+    const messyIdentify = `\uFEFFNote {draft example only}:\n\`\`\`json
+{
+  "isPlantDetected": true,
+  "identified": true,
+  "plant_name": null,
+  "commonName": "Tulsi (Holy Basil)",
+  "localizedCommonName": null,
+  "scientificName": "Ocimum tenuiflorum",
+  "family": null,
+  "confidence": "91%",
+  "watering_frequency_days": 3.4,
+  "candidates": [
+    null,
+    {
+      "commonName": "Tulsi",
+      "localizedCommonName": null,
+      "scientificName": "Ocimum tenuiflorum",
+      "confidence": 91,
+      "reason": null
+    }
+  ],
+  "warnings": null,
+  "explanation": "Aromatic basil leaves
+captured in natural light.",
+}
+\`\`\`
+Let me know if you need anything else!`;
+
+    const parsedId = parseModelJsonSync(messyIdentify, identifyStep3aZodSchema);
+    const normId = normalizeIdentificationPayload(
+      parsedId as unknown as Record<string, unknown>,
+      'gemini-4-hydrogen',
+    );
+    expect(normId.identified).toBe(true);
+    expect(normId.commonName).toBe('Tulsi (Holy Basil)');
+    expect(normId.scientificName).toBe('Ocimum tenuiflorum');
+    expect(normId.watering_frequency_days).toBe(3);
+    expect(normId.candidates).toHaveLength(1);
+    expect(normId.explanation).toContain('captured in natural light.');
+
+    const messyDiagnose = `{"isPlantDetected":true,"issueDetected":"false","likelyIssue":null,"category":"healthy","confidence":0.95,"observations":null,"scheduleAdjustment":{"action":"adjust_sunlight","newWateringIntervalDays":0,"summary":"Move to brighter indirect light."},"summaryExplanation":null}`;
+    const parsedDiag = parseModelJsonSync(messyDiagnose, diagnoseZodSchema);
+    const normDiag = normalizeDiagnosisPayload(
+      parsedDiag as unknown as Record<string, unknown>,
+      'gemini-4-hydrogen',
+    );
+    expect(normDiag.isPlantDetected).toBe(true);
+    expect(normDiag.issueDetected).toBe(false);
+    expect(normDiag.scheduleAdjustment.action).toBe('adjust_sunlight');
+    expect(normDiag.scheduleAdjustment.newWateringIntervalDays).toBeUndefined();
+    expect(normDiag.scheduleAdjustment.summary).toBe('Move to brighter indirect light.');
+  });
+
+  it('matches plant_catalog entries by Latin name, common name, and Indian transliterations/aliases', async () => {
+    const byTransliteration = lookupSeededPlantCatalogRow({
+      commonName: 'Tulsi',
+    });
+    expect(byTransliteration?.scientific_name).toContain('Ocimum');
+
+    const byHindiAlias = lookupSeededPlantCatalogRow({
+      commonName: 'Kadi Patta',
+      aliases: ['Curry Leaf'],
+    });
+    expect(byHindiAlias?.scientific_name).toContain('Murraya koenigii');
+
+    const byScientific = await matchPlantCatalogEntry({
+      commonName: 'Gudhal',
+      scientificName: 'Hibiscus rosa-sinensis',
+    });
+    expect(byScientific?.source).toBe('seeded_plant_catalog');
+    expect(byScientific?.row.common_name).toMatch(/Hibiscus/i);
+
+    const byBitterGourdAlias = lookupSeededPlantCatalogRow({
+      commonName: 'Karela',
+    });
+    expect(byBitterGourdAlias?.scientific_name).toContain('Momordica charantia');
   });
 
   it('normalizes high-confidence identification with structured care fields, background cues, and candidate list', () => {

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nextProvider } from 'react-i18next';
 import { describe, expect, it } from 'vitest';
 import { PlantsCollectionView } from '../src/components/PlantsCollectionView.tsx';
+import { PlantProfileView } from '../src/components/PlantProfileView.tsx';
 import i18n from '../src/i18n/index.ts';
 import {
   applyWaterStamp,
@@ -207,5 +208,104 @@ describe('Collection View Prominent Care Badge (Watering & Sunlight Status)', ()
     expect(html).toContain('Water Overdue');
     expect(html).toContain('Sunlight Alert');
     expect(html).toContain('Optimal Sun');
+  });
+
+  it('shows Unassessed / Needs check instead of Thriving when a plant is newly added without condition logs', () => {
+    const freshPlant: Plant = {
+      id: 'pl-fresh-1',
+      ownerId: 'u1',
+      commonName: 'Peace Lily',
+      scientificName: 'Spathiphyllum wallisii',
+      confirmedLocation: 'Living Room Window',
+      indoorOutdoor: 'indoor',
+      growthStage: 'mature',
+    };
+    const freshProfile: PlantCareProfile = {
+      ownerId: 'u1',
+      plantId: 'pl-fresh-1',
+      wateringIntervalDays: 5,
+      sunlight: 'Bright indirect light',
+      fertilizingIntervalDays: 30,
+      pruningIntervalDays: 60,
+      pestInspectionDays: 14,
+    };
+
+    const collectionHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nextProvider,
+        { i18n },
+        React.createElement(PlantsCollectionView, {
+          language: 'en',
+          plants: [freshPlant],
+          plantRows: [
+            {
+              id: 'pl-fresh-1',
+              user_id: 'u1',
+              name: 'Peace Lily',
+              task_type: 'watering',
+              frequency_days: 5,
+              next_due_date: '2026-12-18',
+              completed_today: false,
+            },
+          ],
+          careProfiles: { 'pl-fresh-1': freshProfile },
+          careLogs: [],
+          healthHistory: [],
+          plantScans: [],
+          todayStr: '2026-12-13',
+          catalogOpen: false,
+          onOpenCatalog: () => {},
+          onCloseCatalog: () => {},
+          catalogItems: [],
+          liveSearchBusy: false,
+          liveSearchError: null,
+          onClearSearchError: () => {},
+          onSearchCatalog: async () => {
+            throw new Error('unused');
+          },
+          onAddMultiplePlants: async () => [],
+          onSelectPlant: () => {},
+          onNavigateIdentify: () => {},
+          onAddRealPlant: async () => {},
+          onMarkPlantDone: async () => {},
+        }),
+      ),
+    );
+
+    expect(collectionHtml).toContain('data-health-tier="unassessed"');
+    expect(collectionHtml).toContain('Unassessed');
+    expect(collectionHtml).toContain('Needs check');
+    expect(collectionHtml).not.toContain('thriving on schedule');
+    expect(collectionHtml).not.toContain('>Thriving<');
+
+    const profileHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nextProvider,
+        { i18n },
+        React.createElement(PlantProfileView, {
+          plant: freshPlant,
+          profile: freshProfile,
+          tasks: [],
+          healthEntries: [],
+          careLogs: [],
+          plantScans: [],
+          todayStr: '2026-12-13',
+          language: 'en',
+          onBack: () => {},
+          onUpdateProfile: async () => {},
+          onRefreshResearch: async () => {},
+          onDeletePlant: async () => {},
+          onAddHealthEntry: async () => {},
+          onToggleHealthResolved: async () => {},
+          onDeleteHealthEntry: async () => {},
+          onCompleteTask: async () => {},
+        }),
+      ),
+    );
+
+    expect(profileHtml).toContain('data-testid="plant-profile-condition-status"');
+    expect(profileHtml).toContain('data-health-tier="unassessed"');
+    expect(profileHtml).toContain('Needs check');
+    expect(profileHtml).not.toContain('Thriving');
   });
 });

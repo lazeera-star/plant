@@ -17,11 +17,13 @@ import {
   researchPlantWithGemini,
 } from './server/gemini.ts';
 import { generatePlantCareGuideWithGemini } from './server/careGuide.ts';
+import { isSearchGroundingInCooldown } from './server/geminiConfig.ts';
 import { classifyGeminiError, GeminiServiceError } from './server/geminiErrors.ts';
 import {
   buildSafeDefaultIdentification,
   diagnosePlantWithVision,
   identifyPlantWithVision,
+  verifyIdentificationCandidateWithSearch,
   VisionServiceError,
   type VisionImageInput,
 } from './server/vision.ts';
@@ -33,6 +35,7 @@ import {
   stopNightlyPlannerCron,
 } from './server/nightlyCron.ts';
 import { searchProvider } from './server/searchProvider.ts';
+import { matchPlantCatalogEntry } from './server/supabaseCache.ts';
 import { resolvePlantImageServer } from './server/plantImages.ts';
 import { fetchSafeAllowlistedImage, ImageProxyError } from './server/imageProxy.ts';
 import { geminiDailyQuotaMiddleware } from './server/geminiQuota.ts';
@@ -561,46 +564,241 @@ export function createApp() {
         return;
       }
 
-      if (!body.skipCareEnrichment && visionResult.identified && visionResult.confidence >= 0.65) {
-        const queryTerm =
-          visionResult.scientificName && visionResult.scientificName !== 'Species undetermined'
+      if (visionResult.identified && visionResult.confidence >= 0.65) {
+        const primaryCommon =
+          visionResult.commonName && visionResult.commonName !== 'Unknown plant'
+            ? visionResult.commonName
+            : '';
+        const primarySci =
+          visionResult.scientificName &&
+          visionResult.scientificName !== 'Species undetermined' &&
+          visionResult.scientificName !== 'Species to confirm'
             ? visionResult.scientificName
-            : visionResult.commonName;
-        const enriched = await searchProvider.searchPlantWithFallback({
-          rawQuery: queryTerm,
-          language: lang,
-          authHeader: req.headers.authorization,
-          userId: req.authUser?.uid,
-          environmentNote:
-            visionResult.backgroundHints?.observation || body.environmentHint,
-        });
+            : '';
+        const aliasTerms = [
+          visionResult.localizedCommonName,
+          visionResult.plant_name,
+          ...(visionResult.candidates?.slice(0, 2).map((c) => c.commonName) || []),
+          ...(visionResult.candidates?.slice(0, 2).map((c) => c.localizedCommonName || '') || []),
+        ].filter(Boolean) as string[];
 
-        const item = enriched.item;
-        visionResult.searchEnriched = enriched.dataSourceTier === 'grounded_research' || enriched.dataSourceTier === 'supabase_cache';
-        visionResult.searchProvider = enriched.provider;
-        visionResult.dataSourceTier = enriched.dataSourceTier;
-        visionResult.sourceBadge = enriched.sourceBadge;
-        visionResult.researchSources = enriched.sources;
-        visionResult.upstreamError = enriched.upstreamError;
-        visionResult.careRequirements.wateringIntervalDays = item.waterFrequencyDays;
-        visionResult.watering_frequency_days = item.waterFrequencyDays;
-        visionResult.careRequirements.fertilizingIntervalDays = item.fertilizingIntervalDays;
-        visionResult.careRequirements.pruningIntervalDays = item.pruningIntervalDays;
-        visionResult.careRequirements.pestInspectionDays = item.pestInspectionDays;
-        visionResult.careRequirements.sunlight =
-          item.lightDescription || visionResult.careRequirements.sunlight;
-        visionResult.careRequirements.watering =
-          item.wateringGuidance || visionResult.careRequirements.watering;
-        visionResult.careRequirements.soil =
-          item.soilType || visionResult.careRequirements.soil;
-        visionResult.careRequirements.humidity =
-          item.humidity || visionResult.careRequirements.humidity;
-        visionResult.careRequirements.temperature =
-          item.temperatureRange || visionResult.careRequirements.temperature;
-        visionResult.careRequirements.fertilizer =
-          item.fertilizerType || visionResult.careRequirements.fertilizer;
-        if (!item.petSafe && item.toxicityToPets && !visionResult.warnings.includes(item.toxicityToPets)) {
-          visionResult.warnings = [item.toxicityToPets, ...visionResult.warnings].slice(0, 6);
+        const catalogMatch =
+          primaryCommon || primarySci || aliasTerms.length > 0
+            ? await matchPlantCatalogEntry({
+                commonName: primaryCommon,
+                scientificName: primarySci,
+                aliases: aliasTerms,
+                authHeader: req.headers.authorization,
+              })
+            : null;
+
+        if (catalogMatch) {
+          const row = catalogMatch.row;
+          if (
+            (!visionResult.scientificName ||
+              visionResult.scientificName === 'Species undetermined') &&
+            row.scientific_name
+          ) {
+            visionResult.scientificName = row.scientific_name;
+            visionResult.likelySpecies = row.scientific_name;
+          }
+          if (
+            (!visionResult.commonName || visionResult.commonName === 'Unknown plant') &&
+            row.common_name
+          ) {
+            visionResult.commonName = row.common_name;
+            visionResult.plant_name = row.common_name;
+          }
+          if (!visionResult.family && row.family) {
+            visionResult.family = row.family;
+          }
+          if (
+            row.indoor_outdoor === 'indoor' ||
+            row.indoor_outdoor === 'outdoor' ||
+            row.indoor_outdoor === 'both'
+          ) {
+            visionResult.indoorOutdoorSuitability = row.indoor_outdoor;
+          }
+          if (row.water_frequency_days) {
+            visionResult.careRequirements.wateringIntervalDays = row.water_frequency_days;
+            visionResult.watering_frequency_days = row.water_frequency_days;
+          }
+          if (row.fertilizing_interval_days) {
+            visionResult.careRequirements.fertilizingIntervalDays =
+              row.fertilizing_interval_days;
+          }
+          if (row.pruning_interval_days) {
+            visionResult.careRequirements.pruningIntervalDays = row.pruning_interval_days;
+          }
+          if (row.light_description) {
+            visionResult.careRequirements.sunlight = row.light_description;
+          }
+          if (row.watering_guidance) {
+            visionResult.careRequirements.watering = row.watering_guidance;
+          }
+          if (row.soil_type) {
+            visionResult.careRequirements.soil = row.soil_type;
+          }
+          if (row.humidity) {
+            visionResult.careRequirements.humidity = row.humidity;
+          }
+          if (row.temperature_range) {
+            visionResult.careRequirements.temperature = row.temperature_range;
+          }
+          if (row.fertilizer_type) {
+            visionResult.careRequirements.fertilizer = row.fertilizer_type;
+          }
+          if (
+            row.pet_safe === false &&
+            row.toxicity_to_pets &&
+            !visionResult.warnings.includes(row.toxicity_to_pets)
+          ) {
+            visionResult.warnings = [row.toxicity_to_pets, ...visionResult.warnings].slice(0, 6);
+          }
+          if (
+            row.source_url &&
+            !(visionResult.researchSources || []).some((s) => s.url === row.source_url)
+          ) {
+            visionResult.researchSources = [
+              ...(visionResult.researchSources || []),
+              {
+                title: `${row.common_name || primaryCommon || 'Plant'} Botanical Reference`,
+                url: row.source_url,
+                publisher: row.source_attribution || 'Plantify Botanical Catalog',
+              },
+            ].slice(0, 5);
+          }
+          visionResult.searchEnriched = Boolean(row.source_url);
+          visionResult.searchProvider = catalogMatch.source;
+          visionResult.dataSourceTier =
+            catalogMatch.source === 'supabase_plant_catalog'
+              ? 'supabase_cache'
+              : row.source_url
+              ? 'grounded_research'
+              : 'general_knowledge';
+          visionResult.sourceBadge =
+            lang === 'hi' ? 'Plantify कैटलॉग से मिलान' : 'Matched in Plantify Catalog';
+        }
+
+        if (!body.skipCareEnrichment && (!catalogMatch || !isSearchGroundingInCooldown())) {
+          const queryTerm =
+            primarySci ||
+            (visionResult.scientificName &&
+            visionResult.scientificName !== 'Species undetermined' &&
+            visionResult.scientificName !== 'Species to confirm'
+              ? visionResult.scientificName
+              : visionResult.commonName);
+          if (queryTerm && queryTerm !== 'Unknown plant') {
+            try {
+              const enriched = await searchProvider.searchPlantWithFallback({
+                rawQuery: queryTerm,
+                language: lang,
+                authHeader: req.headers.authorization,
+                userId: req.authUser?.uid,
+                environmentNote:
+                  visionResult.backgroundHints?.observation || body.environmentHint,
+                preferLiveSearch: true,
+              });
+
+              const item = enriched.item;
+              const mergedSources = [...(visionResult.researchSources || [])];
+              for (const src of enriched.sources || []) {
+                if (src.url && !mergedSources.some((existing) => existing.url === src.url)) {
+                  mergedSources.push(src);
+                }
+              }
+
+              if (enriched.dataSourceTier === 'grounded_research' || !catalogMatch) {
+                visionResult.searchEnriched =
+                  enriched.dataSourceTier === 'grounded_research' ||
+                  enriched.dataSourceTier === 'supabase_cache';
+                visionResult.searchProvider = enriched.provider;
+                visionResult.dataSourceTier = enriched.dataSourceTier;
+                visionResult.sourceBadge = enriched.sourceBadge;
+                visionResult.researchSources = mergedSources.slice(0, 5);
+                visionResult.upstreamError = enriched.upstreamError;
+              } else if (mergedSources.length > 0) {
+                visionResult.researchSources = mergedSources.slice(0, 5);
+              }
+
+              if (!catalogMatch || enriched.dataSourceTier === 'grounded_research') {
+                visionResult.careRequirements.wateringIntervalDays =
+                  item.waterFrequencyDays || visionResult.careRequirements.wateringIntervalDays;
+                visionResult.watering_frequency_days =
+                  item.waterFrequencyDays || visionResult.watering_frequency_days;
+                visionResult.careRequirements.fertilizingIntervalDays =
+                  item.fertilizingIntervalDays ||
+                  visionResult.careRequirements.fertilizingIntervalDays;
+                visionResult.careRequirements.pruningIntervalDays =
+                  item.pruningIntervalDays || visionResult.careRequirements.pruningIntervalDays;
+                visionResult.careRequirements.pestInspectionDays =
+                  item.pestInspectionDays || visionResult.careRequirements.pestInspectionDays;
+                visionResult.careRequirements.sunlight =
+                  item.lightDescription || visionResult.careRequirements.sunlight;
+                visionResult.careRequirements.watering =
+                  item.wateringGuidance || visionResult.careRequirements.watering;
+                visionResult.careRequirements.soil =
+                  item.soilType || visionResult.careRequirements.soil;
+                visionResult.careRequirements.humidity =
+                  item.humidity || visionResult.careRequirements.humidity;
+                visionResult.careRequirements.temperature =
+                  item.temperatureRange || visionResult.careRequirements.temperature;
+                visionResult.careRequirements.fertilizer =
+                  item.fertilizerType || visionResult.careRequirements.fertilizer;
+                if (
+                  !item.petSafe &&
+                  item.toxicityToPets &&
+                  !visionResult.warnings.includes(item.toxicityToPets)
+                ) {
+                  visionResult.warnings = [item.toxicityToPets, ...visionResult.warnings].slice(
+                    0,
+                    6,
+                  );
+                }
+              }
+            } catch (enrichErr) {
+              console.info(
+                '[API /api/ai/identify] Live search verification skipped:',
+                enrichErr instanceof Error ? enrichErr.message : enrichErr,
+              );
+            }
+          }
+        }
+      } else if (
+        visionResult.isPlantDetected &&
+        !visionResult.identified &&
+        (visionResult.candidates?.length ?? 0) > 0 &&
+        !body.skipCareEnrichment &&
+        !isSearchGroundingInCooldown()
+      ) {
+        const topCandidate = visionResult.candidates[0];
+        if (topCandidate && (topCandidate.scientificName || topCandidate.commonName)) {
+          try {
+            const candidateVerify = await verifyIdentificationCandidateWithSearch({
+              commonName: topCandidate.commonName,
+              scientificName: topCandidate.scientificName,
+              characteristics: visionResult.characteristics,
+              language: lang,
+            });
+            if (candidateVerify.sources.length > 0) {
+              visionResult.researchSources = candidateVerify.sources;
+              visionResult.searchProvider = candidateVerify.searchProvider;
+              visionResult.dataSourceTier = 'grounded_research';
+              visionResult.sourceBadge =
+                lang === 'hi' ? 'Google सर्च द्वारा सत्यापित' : 'Verified via Google Search';
+              if (candidateVerify.verifiedSummary) {
+                visionResult.explanation = sanitizeText(
+                  `${visionResult.explanation} ${candidateVerify.verifiedSummary}`,
+                  700,
+                );
+              }
+            }
+          } catch (candidateErr) {
+            console.info(
+              '[API /api/ai/identify] Candidate search verification skipped:',
+              candidateErr instanceof Error ? candidateErr.message : candidateErr,
+            );
+          }
         }
       }
 
@@ -731,6 +929,7 @@ export function createApp() {
         authHeader: req.headers.authorization,
         userId: req.authUser?.uid,
         environmentNote: body.environmentNote,
+        preferLiveSearch: Boolean(body.preferLiveSearch),
       });
 
       sendJsonOk(res, result);

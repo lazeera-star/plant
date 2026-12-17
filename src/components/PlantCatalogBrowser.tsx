@@ -10,6 +10,8 @@ import {
   Globe,
   Loader2,
   MapPin,
+  Mic,
+  MicOff,
   Plus,
   Search,
   SlidersHorizontal,
@@ -30,14 +32,15 @@ import {
 import {
   PLANT_TYPE_CATEGORIES,
   getCardTailoredCareTip,
-  getPlantTypeCareTips,
   getPlantTypeCategoryLabel,
   inferPlantTypeCategory,
   matchesPlantTypeCategory,
   type PlantTypeCategoryId,
 } from '../lib/catalogCategories';
 import { computeNextDueDateOnDone, getLocalTodayYYYYMMDD } from '../lib/supabase';
+import { getSpeechRecognitionSupport, startVoiceCapture } from '../lib/voiceIntent';
 import { fetchAiPlantCareGuideApi } from '../services/plantApiService';
+import { SelectableListMenu } from './SelectableListMenu';
 import type {
   LightNeedLevel,
   PlantCareGuide,
@@ -151,8 +154,18 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
   const [liveCareGuide, setLiveCareGuide] = useState<PlantCareGuide | null>(null);
   const [liveCareGuideBusy, setLiveCareGuideBusy] = useState(false);
   const [liveCareGuideError, setLiveCareGuideError] = useState<string | null>(null);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const stopVoiceRef = useRef<(() => void) | null>(null);
   const detailGuideRunIdRef = useRef(0);
   const liveGuideRunIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      stopVoiceRef.current?.();
+      stopVoiceRef.current = null;
+    };
+  }, []);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<PlantTypeCategoryId, number> = {
@@ -169,11 +182,6 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
     }
     return counts;
   }, [catalogItems]);
-
-  const activeCategoryTips = useMemo(
-    () => getPlantTypeCareTips(categoryFilter, language),
-    [categoryFilter, language],
-  );
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -498,7 +506,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
     );
 
     return (
-      <div className="space-y-6">
+      <div className="space-y-5 sm:space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -533,7 +541,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
         )}
 
         {/* Hero Identity Card */}
-        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-7 grid md:grid-cols-12 gap-6 items-start">
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-7 grid md:grid-cols-12 gap-5 sm:gap-6 items-start">
           <div className="md:col-span-4 space-y-1.5">
             <div className="rounded-2xl overflow-hidden bg-[#EBF0EA] dark:bg-[#223028] border border-[#E4DDD0] dark:border-[#2A3830]">
               <PlantImage
@@ -699,7 +707,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
         />
 
         {/* Location in My Home Selector + Light-Level Hint */}
-        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 sm:p-7 space-y-5">
+        <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-7 space-y-4 sm:space-y-5">
           <div>
             <h2 className="font-display text-xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
               Place in Your Home & Add to Routine
@@ -838,7 +846,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
   const canLiveSearch = searchQuery.trim().length >= 2;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
@@ -869,7 +877,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
 
       {/* Multi-Select Batch Assignment Panel */}
       {draftList.length > 0 && (
-        <section className="rounded-3xl border-2 border-[#1F4E3D] dark:border-[#9BB39E] bg-white dark:bg-[#1A231E] p-5 space-y-4">
+        <section className="rounded-3xl border-2 border-[#1F4E3D] dark:border-[#9BB39E] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-lg font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
@@ -1043,123 +1051,114 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
             />
           </div>
 
-          <button
-            type="submit"
-            disabled={!canLiveSearch || liveSearchBusy}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1F4E3D] px-5 py-2.5 text-xs sm:text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[46px] whitespace-nowrap disabled:opacity-50"
-          >
-            {liveSearchBusy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <Globe className="w-4 h-4" />
-            )}
-            <span>{liveSearchBusy ? (isHi ? 'खोज जारी है...' : 'Searching...') : isHi ? 'खोजें' : 'Search'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="catalog-voice-search-btn"
+              aria-pressed={voiceListening}
+              aria-label={
+                voiceListening
+                  ? isHi
+                    ? 'वॉइस खोज रोकें'
+                    : 'Stop voice search'
+                  : isHi
+                  ? 'बोलकर पौधा खोजें'
+                  : 'Voice search plant'
+              }
+              onClick={() => {
+                setVoiceError(null);
+                if (voiceListening) {
+                  stopVoiceRef.current?.();
+                  stopVoiceRef.current = null;
+                  setVoiceListening(false);
+                  return;
+                }
+                const support = getSpeechRecognitionSupport(language);
+                if (!support.supported) {
+                  setVoiceError(
+                    support.reason ||
+                      (isHi
+                        ? 'इस ब्राउज़र में वॉइस खोज उपलब्ध नहीं है।'
+                        : 'Voice search is not supported in this browser.'),
+                  );
+                  return;
+                }
+                setVoiceListening(true);
+                const stop = startVoiceCapture(
+                  language,
+                  (transcript) => {
+                    setVoiceListening(false);
+                    stopVoiceRef.current = null;
+                    setSearchQuery(transcript);
+                    setVisibleCount(24);
+                    setQuickAddedDueDate(null);
+                    onClearSearchError();
+                    if (transcript.trim().length >= 2) {
+                      void runLiveWebSearch(transcript);
+                    }
+                  },
+                  (errMsg) => {
+                    setVoiceListening(false);
+                    stopVoiceRef.current = null;
+                    setVoiceError(errMsg);
+                  },
+                  () => {
+                    setVoiceListening(false);
+                    stopVoiceRef.current = null;
+                  },
+                );
+                stopVoiceRef.current = stop;
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold min-h-[46px] min-w-[46px] transition-colors whitespace-nowrap ${
+                voiceListening
+                  ? 'border-[#C26A4A] bg-[#FDF2EE] dark:bg-[#3A211A] text-[#9A3412] dark:text-[#FCA5A5]'
+                  : 'border-[#CBD5BC] dark:border-[#2A3830] bg-[#E4EAD9]/75 dark:bg-[#223028] text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]'
+              }`}
+            >
+              {voiceListening ? <MicOff className="w-4 h-4 shrink-0" /> : <Mic className="w-4 h-4 shrink-0" />}
+              <span>{voiceListening ? (isHi ? 'सुन रहा है...' : 'Listening...') : isHi ? 'बोलें' : 'Voice'}</span>
+            </button>
+
+            <button
+              type="submit"
+              disabled={!canLiveSearch || liveSearchBusy}
+              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 rounded-xl bg-[#1F4E3D] px-5 py-2.5 text-xs sm:text-sm font-semibold text-[#FAF8F3] hover:bg-[#173B2E] min-h-[46px] whitespace-nowrap disabled:opacity-50"
+            >
+              {liveSearchBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Globe className="w-4 h-4" />
+              )}
+              <span>{liveSearchBusy ? (isHi ? 'खोज जारी है...' : 'Searching...') : isHi ? 'खोजें' : 'Search'}</span>
+            </button>
+          </div>
         </form>
 
-        {/* Plant-Type Category Filter Strip */}
-        <div className="space-y-2">
-          <span className="block text-[11px] font-semibold text-[#526057] dark:text-[#B9C5BD]">
-            {isHi ? 'पौधे का प्रकार (श्रेणी)' : 'Plant Type Category'}
-          </span>
-          <div
-            className="flex flex-nowrap sm:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-1"
-            role="group"
-            aria-label={isHi ? 'पौधे की श्रेणी चुनें' : 'Filter by plant type'}
-          >
-            {PLANT_TYPE_CATEGORIES.map((cat) => {
-              const active = categoryFilter === cat.id;
-              const count = categoryCounts[cat.id];
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    setCategoryFilter(cat.id);
-                    setVisibleCount(24);
-                  }}
-                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[40px] ${
-                    active
-                      ? 'border-[#1F4E3D] bg-[#1F4E3D] text-[#FAF8F3]'
-                      : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#1D2923] dark:text-[#F3EFE6] hover:border-[#1F4E3D]'
-                  }`}
-                >
-                  <span>{isHi ? cat.labelHi : cat.labelEn}</span>
-                  <span
-                    className={`font-mono-tabular text-[11px] ${
-                      active ? 'text-[#FAF8F3]/85' : 'text-[#526057] dark:text-[#9BB39E]'
-                    }`}
-                  >
-                    ({count})
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        {voiceError && (
+          <p role="alert" className="text-xs font-medium text-[#9A3412] dark:text-[#FCA5A5]">
+            {voiceError}
+          </p>
+        )}
 
-        {/* Tailored Category Care Guidance */}
-        <div className="rounded-2xl border border-[#1F4E3D]/25 bg-[#EBF0EA]/70 dark:bg-[#1E2E24]/70 p-3.5 sm:p-4 space-y-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[#123524] dark:text-[#F3EFE6]">
-                {activeCategoryTips.title}
-              </h2>
-              <p className="text-xs text-[#2B4334] dark:text-[#B9C5BD]">
-                {activeCategoryTips.subtitle}
-              </p>
-            </div>
-            {categoryFilter !== 'all' && (
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#1F4E3D] dark:text-[#9BB39E]">
-                {getPlantTypeCategoryLabel(categoryFilter, language)}
-              </span>
-            )}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-            <div className="rounded-xl bg-white/85 dark:bg-[#111714]/80 p-3 border border-[#E4DDD0]/70 dark:border-[#2A3830]">
-              <p className="font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
-                {isHi ? 'धूप के घंटे' : 'Sun Hours'}
-              </p>
-              <p className="mt-1 text-[#1D2923] dark:text-[#E5EBE7] leading-relaxed">
-                {activeCategoryTips.sunlightTip}
-              </p>
-            </div>
-            <div className="rounded-xl bg-white/85 dark:bg-[#111714]/80 p-3 border border-[#E4DDD0]/70 dark:border-[#2A3830]">
-              <p className="font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
-                {isHi ? 'पानी का तरीका' : 'Watering Habit'}
-              </p>
-              <p className="mt-1 text-[#1D2923] dark:text-[#E5EBE7] leading-relaxed">
-                {activeCategoryTips.wateringTip}
-              </p>
-            </div>
-            <div className="rounded-xl bg-white/85 dark:bg-[#111714]/80 p-3 border border-[#E4DDD0]/70 dark:border-[#2A3830]">
-              <p className="font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
-                {categoryFilter === 'fruits' || categoryFilter === 'vegetables'
-                  ? isHi
-                    ? 'फसल / फल व तुड़ाई'
-                    : 'Fruiting & Harvest'
-                  : categoryFilter === 'flowers'
-                  ? isHi
-                    ? 'फूल व कलियाँ'
-                    : 'Flowering & Buds'
-                  : isHi
-                  ? 'बढ़त व देखभाल'
-                  : 'Growth & Care'}
-              </p>
-              <p className="mt-1 text-[#1D2923] dark:text-[#E5EBE7] leading-relaxed">
-                {activeCategoryTips.harvestOrBloomTip}
-              </p>
-            </div>
-            <div className="rounded-xl bg-white/85 dark:bg-[#111714]/80 p-3 border border-[#E4DDD0]/70 dark:border-[#2A3830]">
-              <p className="font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
-                {isHi ? 'मिट्टी और गमला' : 'Soil & Pot'}
-              </p>
-              <p className="mt-1 text-[#1D2923] dark:text-[#E5EBE7] leading-relaxed">
-                {activeCategoryTips.soilTip}
-              </p>
-            </div>
-          </div>
+        {/* Plant-Type Category Selectable List */}
+        <div className="sm:max-w-xs">
+          <SelectableListMenu<PlantTypeCategoryId>
+            testId="catalog-category-filter"
+            optionTestIdPrefix="catalog-category-option"
+            label={isHi ? 'पौधे का प्रकार (श्रेणी)' : 'Plant Type Category'}
+            ariaLabel={isHi ? 'पौधे की श्रेणी चुनें' : 'Filter by plant type'}
+            leadingIcon={<Sprout className="w-4 h-4" />}
+            value={categoryFilter}
+            onChange={(val) => {
+              setCategoryFilter(val);
+              setVisibleCount(24);
+            }}
+            options={PLANT_TYPE_CATEGORIES.map((cat) => ({
+              value: cat.id,
+              label: isHi ? cat.labelHi : cat.labelEn,
+              count: categoryCounts[cat.id],
+            }))}
+          />
         </div>
 
         {/* Mobile Compact Filters Trigger (opens bottom sheet) */}
@@ -1209,65 +1208,56 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
 
         {/* Desktop / Tablet Inline Filters */}
         <div className="hidden sm:grid sm:grid-cols-2 md:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-[11px] font-semibold text-[#526057] dark:text-[#B9C5BD] mb-1">
-              Light Needs
-            </label>
-            <select
-              value={lightFilter}
-              onChange={(e) => {
-                setLightFilter(e.target.value as 'all' | LightNeedLevel);
-                setVisibleCount(24);
-              }}
-              className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs min-h-[42px]"
-            >
-              <option value="all">All Light Levels</option>
-              <option value="bright_direct">Bright Direct Sun</option>
-              <option value="bright_indirect">Bright Indirect Light</option>
-              <option value="medium">Medium Light</option>
-              <option value="low">Low Light Tolerant</option>
-            </select>
-          </div>
+          <SelectableListMenu<'all' | LightNeedLevel>
+            label={isHi ? 'धूप / रोशनी की ज़रूरत' : 'Light Needs'}
+            ariaLabel={isHi ? 'धूप / रोशनी की ज़रूरत' : 'Light Needs'}
+            leadingIcon={<Sun className="w-3.5 h-3.5" />}
+            value={lightFilter}
+            onChange={(val) => {
+              setLightFilter(val);
+              setVisibleCount(24);
+            }}
+            options={[
+              { value: 'all', label: isHi ? 'सभी रोशनी स्तर' : 'All Light Levels' },
+              { value: 'bright_direct', label: isHi ? 'तेज़ सीधी धूप' : 'Bright Direct Sun' },
+              { value: 'bright_indirect', label: isHi ? 'तेज़ छनी हुई रोशनी' : 'Bright Indirect Light' },
+              { value: 'medium', label: isHi ? 'मध्यम रोशनी' : 'Medium Light' },
+              { value: 'low', label: isHi ? 'कम रोशनी में चलने वाला' : 'Low Light Tolerant' },
+            ]}
+          />
 
-          <div>
-            <label className="block text-[11px] font-semibold text-[#526057] dark:text-[#B9C5BD] mb-1">
-              Difficulty
-            </label>
-            <select
-              value={difficultyFilter}
-              onChange={(e) => {
-                setDifficultyFilter(e.target.value as 'all' | PlantDifficulty);
-                setVisibleCount(24);
-              }}
-              className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs min-h-[42px]"
-            >
-              <option value="all">All Difficulties</option>
-              <option value="easy">Easy / Beginner</option>
-              <option value="moderate">Moderate</option>
-              <option value="expert">Expert</option>
-            </select>
-          </div>
+          <SelectableListMenu<'all' | PlantDifficulty>
+            label={isHi ? 'देखभाल स्तर' : 'Difficulty'}
+            ariaLabel={isHi ? 'देखभाल स्तर' : 'Difficulty'}
+            value={difficultyFilter}
+            onChange={(val) => {
+              setDifficultyFilter(val);
+              setVisibleCount(24);
+            }}
+            options={[
+              { value: 'all', label: isHi ? 'सभी स्तर' : 'All Difficulties' },
+              { value: 'easy', label: isHi ? 'आसान / शुरुआती' : 'Easy / Beginner' },
+              { value: 'moderate', label: isHi ? 'मध्यम' : 'Moderate' },
+              { value: 'expert', label: isHi ? 'अनुभवी' : 'Expert' },
+            ]}
+          />
 
-          <div>
-            <label className="block text-[11px] font-semibold text-[#526057] dark:text-[#B9C5BD] mb-1">
-              Placement
-            </label>
-            <select
-              value={placementFilter}
-              onChange={(e) => {
-                setPlacementFilter(
-                  e.target.value as 'all' | 'indoor' | 'outdoor' | 'both',
-                );
-                setVisibleCount(24);
-              }}
-              className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs min-h-[42px]"
-            >
-              <option value="all">Indoor & Outdoor</option>
-              <option value="indoor">Indoor Only</option>
-              <option value="outdoor">Outdoor Only</option>
-              <option value="both">Indoor or Outdoor</option>
-            </select>
-          </div>
+          <SelectableListMenu<'all' | 'indoor' | 'outdoor' | 'both'>
+            label={isHi ? 'रखने की जगह' : 'Placement'}
+            ariaLabel={isHi ? 'रखने की जगह' : 'Placement'}
+            leadingIcon={<MapPin className="w-3.5 h-3.5" />}
+            value={placementFilter}
+            onChange={(val) => {
+              setPlacementFilter(val);
+              setVisibleCount(24);
+            }}
+            options={[
+              { value: 'all', label: isHi ? 'घर के अंदर और बाहर' : 'Indoor & Outdoor' },
+              { value: 'indoor', label: isHi ? 'केवल अंदर (Indoor)' : 'Indoor Only' },
+              { value: 'outdoor', label: isHi ? 'केवल बाहर (Outdoor)' : 'Outdoor Only' },
+              { value: 'both', label: isHi ? 'अंदर या बाहर दोनों' : 'Indoor or Outdoor' },
+            ]}
+          />
 
           <div className="flex items-end">
             <button
@@ -1276,14 +1266,14 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
                 setPetSafeOnly((v) => !v);
                 setVisibleCount(24);
               }}
-              className={`w-full rounded-xl border px-3 py-2 text-xs font-semibold min-h-[42px] transition-colors flex items-center justify-center gap-2 ${
+              className={`w-full rounded-xl border px-3 py-2 text-xs font-semibold min-h-[48px] transition-colors flex items-center justify-center gap-2 ${
                 petSafeOnly
                   ? 'border-[#1F4E3D] bg-[#EBF0EA] dark:bg-[#223028] text-[#1F4E3D] dark:text-[#D9E5DC]'
                   : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#526057] dark:text-[#B9C5BD]'
               }`}
             >
               {petSafeOnly && <Check className="w-3.5 h-3.5" />}
-              <span>Pet-Safe Only</span>
+              <span>{isHi ? 'पालतू-सुरक्षित' : 'Pet-Safe Only'}</span>
             </button>
           </div>
         </div>
@@ -1321,65 +1311,56 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
           }
         >
           <div className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#526057] dark:text-[#B9C5BD] mb-1.5">
-                {isHi ? 'धूप / रोशनी की ज़रूरत' : 'Light Needs'}
-              </label>
-              <select
-                value={lightFilter}
-                onChange={(e) => {
-                  setLightFilter(e.target.value as 'all' | LightNeedLevel);
-                  setVisibleCount(24);
-                }}
-                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#111714] px-3.5 py-2.5 text-sm min-h-[46px]"
-              >
-                <option value="all">{isHi ? 'सभी रोशनी स्तर' : 'All Light Levels'}</option>
-                <option value="bright_direct">{isHi ? 'तेज़ सीधी धूप' : 'Bright Direct Sun'}</option>
-                <option value="bright_indirect">{isHi ? 'तेज़ छनी हुई रोशनी' : 'Bright Indirect Light'}</option>
-                <option value="medium">{isHi ? 'मध्यम रोशनी' : 'Medium Light'}</option>
-                <option value="low">{isHi ? 'कम रोशनी में चलने वाला' : 'Low Light Tolerant'}</option>
-              </select>
-            </div>
+            <SelectableListMenu<'all' | LightNeedLevel>
+              label={isHi ? 'धूप / रोशनी की ज़रूरत' : 'Light Needs'}
+              ariaLabel={isHi ? 'धूप / रोशनी की ज़रूरत' : 'Light Needs'}
+              leadingIcon={<Sun className="w-3.5 h-3.5" />}
+              value={lightFilter}
+              onChange={(val) => {
+                setLightFilter(val);
+                setVisibleCount(24);
+              }}
+              options={[
+                { value: 'all', label: isHi ? 'सभी रोशनी स्तर' : 'All Light Levels' },
+                { value: 'bright_direct', label: isHi ? 'तेज़ सीधी धूप' : 'Bright Direct Sun' },
+                { value: 'bright_indirect', label: isHi ? 'तेज़ छनी हुई रोशनी' : 'Bright Indirect Light' },
+                { value: 'medium', label: isHi ? 'मध्यम रोशनी' : 'Medium Light' },
+                { value: 'low', label: isHi ? 'कम रोशनी में चलने वाला' : 'Low Light Tolerant' },
+              ]}
+            />
 
-            <div>
-              <label className="block text-xs font-semibold text-[#526057] dark:text-[#B9C5BD] mb-1.5">
-                {isHi ? 'देखभाल स्तर' : 'Difficulty'}
-              </label>
-              <select
-                value={difficultyFilter}
-                onChange={(e) => {
-                  setDifficultyFilter(e.target.value as 'all' | PlantDifficulty);
-                  setVisibleCount(24);
-                }}
-                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#111714] px-3.5 py-2.5 text-sm min-h-[46px]"
-              >
-                <option value="all">{isHi ? 'सभी स्तर' : 'All Difficulties'}</option>
-                <option value="easy">{isHi ? 'आसान / शुरुआती' : 'Easy / Beginner'}</option>
-                <option value="moderate">{isHi ? 'मध्यम' : 'Moderate'}</option>
-                <option value="expert">{isHi ? 'अनुभवी' : 'Expert'}</option>
-              </select>
-            </div>
+            <SelectableListMenu<'all' | PlantDifficulty>
+              label={isHi ? 'देखभाल स्तर' : 'Difficulty'}
+              ariaLabel={isHi ? 'देखभाल स्तर' : 'Difficulty'}
+              value={difficultyFilter}
+              onChange={(val) => {
+                setDifficultyFilter(val);
+                setVisibleCount(24);
+              }}
+              options={[
+                { value: 'all', label: isHi ? 'सभी स्तर' : 'All Difficulties' },
+                { value: 'easy', label: isHi ? 'आसान / शुरुआती' : 'Easy / Beginner' },
+                { value: 'moderate', label: isHi ? 'मध्यम' : 'Moderate' },
+                { value: 'expert', label: isHi ? 'अनुभवी' : 'Expert' },
+              ]}
+            />
 
-            <div>
-              <label className="block text-xs font-semibold text-[#526057] dark:text-[#B9C5BD] mb-1.5">
-                {isHi ? 'रखने की जगह' : 'Placement'}
-              </label>
-              <select
-                value={placementFilter}
-                onChange={(e) => {
-                  setPlacementFilter(
-                    e.target.value as 'all' | 'indoor' | 'outdoor' | 'both',
-                  );
-                  setVisibleCount(24);
-                }}
-                className="w-full rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#111714] px-3.5 py-2.5 text-sm min-h-[46px]"
-              >
-                <option value="all">{isHi ? 'घर के अंदर और बाहर' : 'Indoor & Outdoor'}</option>
-                <option value="indoor">{isHi ? 'केवल अंदर (Indoor)' : 'Indoor Only'}</option>
-                <option value="outdoor">{isHi ? 'केवल बाहर (Outdoor)' : 'Outdoor Only'}</option>
-                <option value="both">{isHi ? 'अंदर या बाहर दोनों' : 'Indoor or Outdoor'}</option>
-              </select>
-            </div>
+            <SelectableListMenu<'all' | 'indoor' | 'outdoor' | 'both'>
+              label={isHi ? 'रखने की जगह' : 'Placement'}
+              ariaLabel={isHi ? 'रखने की जगह' : 'Placement'}
+              leadingIcon={<MapPin className="w-3.5 h-3.5" />}
+              value={placementFilter}
+              onChange={(val) => {
+                setPlacementFilter(val);
+                setVisibleCount(24);
+              }}
+              options={[
+                { value: 'all', label: isHi ? 'घर के अंदर और बाहर' : 'Indoor & Outdoor' },
+                { value: 'indoor', label: isHi ? 'केवल अंदर (Indoor)' : 'Indoor Only' },
+                { value: 'outdoor', label: isHi ? 'केवल बाहर (Outdoor)' : 'Outdoor Only' },
+                { value: 'both', label: isHi ? 'अंदर या बाहर दोनों' : 'Indoor or Outdoor' },
+              ]}
+            />
 
             <button
               type="button"
@@ -1454,7 +1435,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
 
       {/* Live Google Search Result Card with One-Tap Add to My Plants */}
       {!liveSearchBusy && liveResultItem && (
-        <section className="rounded-3xl border-2 border-[#1F4E3D]/40 bg-white dark:bg-[#1A231E] p-5 sm:p-6 space-y-4">
+        <section className="rounded-3xl border-2 border-[#1F4E3D]/40 bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex items-start gap-4 min-w-0 flex-1">
               <PlantImage
@@ -1734,7 +1715,7 @@ export const PlantCatalogBrowser: React.FC<PlantCatalogBrowserProps> = ({
         </section>
       ) : filteredItems.length === 0 ? null : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
             {visibleItems.map((item) => {
               const isSelected = Boolean(selectedDrafts[item.id]);
               const displayName = getDisplayCommonName(item.commonName, item.scientificName, language);

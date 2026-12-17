@@ -302,9 +302,9 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
   const activeDraftRoutine = draftSchedule?.[windowDayType];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3.5 sm:space-y-6">
       {/* Header with Date, Live 12h Time, Progress & 14-Day Re-Plan Control */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-2.5 sm:gap-4">
         <div className="space-y-1">
           <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
             {isHi ? `आज · ${t('planner.pageTitle')}` : `Today · ${t('planner.pageTitle')}`}
@@ -377,7 +377,7 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
 
       {/* Daily Progress Strip */}
       {progressTotal > 0 && (
-        <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 space-y-2">
+        <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-4 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
               {isHi ? 'आज की देखभाल प्रगति' : "Today's Completion Progress"}
@@ -405,7 +405,7 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
             animate={{ opacity: 1, y: 0 }}
             exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -8 }}
             transition={{ duration: 0.2 }}
-            className="rounded-2xl border border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#223028] p-4 flex items-center justify-between gap-3"
+            className="rounded-2xl border border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#223028] p-3.5 sm:p-4 flex items-center justify-between gap-2.5 sm:gap-3"
           >
             <div className="flex items-center gap-2 text-xs font-medium text-[#1F4E3D] dark:text-[#D9E5DC]">
               <Sparkles className="w-4 h-4 shrink-0" />
@@ -426,8 +426,8 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
       </AnimatePresence>
 
       {/* Free-Time Slots (with Inline Quick Editor), Weather Auto-Adjustments, Attention Needed */}
-      <div className="grid md:grid-cols-3 gap-4">
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 space-y-3">
+      <div className="grid md:grid-cols-3 gap-3 sm:gap-4">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-2.5 sm:space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-2">
               <Clock className="w-4 h-4 text-[#1F4E3D] dark:text-[#9BB39E]" />
@@ -437,7 +437,7 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
               <button
                 type="button"
                 onClick={() => setEditingWindows((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] px-2.5 py-1 text-[11px] font-semibold text-[#1F4E3D] dark:text-[#9BB39E] hover:bg-[#FAF8F3] dark:hover:bg-[#223028] min-h-[36px]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] px-3 py-1.5 text-[11px] font-semibold text-[#1F4E3D] dark:text-[#9BB39E] hover:bg-[#FAF8F3] dark:hover:bg-[#223028] min-h-[44px]"
               >
                 <Edit3 className="w-3 h-3" />
                 <span>{editingWindows ? t('common.cancel') : isHi ? 'समय बदलें' : 'Edit windows'}</span>
@@ -468,13 +468,13 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
           ) : (
             activeDraftRoutine && (
               <div className="space-y-3 pt-1">
-                <div className="flex rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-0.5">
+                <div className="flex gap-1 rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1">
                   {(['weekday', 'weekend'] as const).map((dt) => (
                     <button
                       key={dt}
                       type="button"
                       onClick={() => setWindowDayType(dt)}
-                      className={`flex-1 rounded-lg py-1.5 text-xs font-semibold min-h-[36px] ${
+                      className={`flex-1 rounded-lg py-1.5 text-xs font-semibold min-h-[44px] ${
                         windowDayType === dt
                           ? 'bg-white dark:bg-[#223028] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                           : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -500,13 +500,13 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
                       type="time"
                       value={activeDraftRoutine.preferredCareStart}
                       onChange={(e) => handleUpdatePreferredWindow('preferredCareStart', e.target.value)}
-                      className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[40px]"
+                      className="min-w-0 w-full rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[44px]"
                     />
                     <input
                       type="time"
                       value={activeDraftRoutine.preferredCareEnd}
                       onChange={(e) => handleUpdatePreferredWindow('preferredCareEnd', e.target.value)}
-                      className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[40px]"
+                      className="min-w-0 w-full rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[44px]"
                     />
                   </div>
                 </div>
@@ -521,13 +521,13 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
                         type="time"
                         value={blk.startTime}
                         onChange={(e) => handleUpdateFreeBlock(blk.id, { startTime: e.target.value })}
-                        className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[40px]"
+                        className="min-w-0 w-full rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[44px]"
                       />
                       <input
                         type="time"
                         value={blk.endTime}
                         onChange={(e) => handleUpdateFreeBlock(blk.id, { endTime: e.target.value })}
-                        className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[40px]"
+                        className="min-w-0 w-full rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2 py-1.5 text-xs font-mono-tabular min-h-[44px]"
                       />
                     </div>
                   </div>
@@ -547,7 +547,7 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
           )}
         </section>
 
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 space-y-3">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-2.5 sm:space-y-3">
           <h2 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-2">
             <CloudRain className="w-4 h-4 text-[#1F4E3D] dark:text-[#9BB39E]" />
             <span>{isHi ? 'मौसम के अनुसार स्मार्ट बदलाव' : 'Weather Auto-Adjustments'}</span>
@@ -580,7 +580,7 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
           )}
         </section>
 
-        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 space-y-3">
+        <section className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 space-y-2.5 sm:space-y-3">
           <h2 className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-[#C26A4A]" />
             <span>{t('planner.needsAttention')}</span>
@@ -617,15 +617,21 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex flex-nowrap sm:flex-wrap gap-1.5 p-1 rounded-xl bg-[#F3EFE6] dark:bg-[#1A231E] border border-[#E4DDD0] dark:border-[#2A3830] w-full sm:w-fit overflow-x-auto no-scrollbar">
+      <div
+        role="tablist"
+        aria-label={isHi ? 'कार्य फ़िल्टर टैब' : 'Schedule filter tabs'}
+        className="flex flex-nowrap lg:flex-wrap items-center gap-1.5 sm:gap-2 p-1.5 rounded-xl bg-[#F3EFE6] dark:bg-[#1A231E] border border-[#E4DDD0] dark:border-[#2A3830] w-full lg:w-fit overflow-x-auto snap-x snap-mandatory scroll-px-1.5 no-scrollbar"
+      >
         {(['pending', 'upcoming', 'overdue', 'adjusted', 'completed'] as const).map((tab) => (
           <button
             key={tab}
             type="button"
+            role="tab"
+            aria-selected={filterTab === tab}
             onClick={() => setFilterTab(tab)}
-            className={`shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[44px] ${
+            className={`snap-start shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
               filterTab === tab
-                ? 'bg-white dark:bg-[#223028] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
+                ? 'bg-white dark:bg-[#223028] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs ring-1 ring-[#123524]/15 dark:ring-[#9BB39E]/25'
                 : 'text-[#526057] dark:text-[#B9C5BD]'
             }`}
           >
@@ -699,10 +705,10 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
                           ? { duration: 0 }
                           : { type: 'spring', stiffness: 320, damping: 26 }
                       }
-                      className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 flex flex-col gap-4"
+                      className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-5 flex flex-col gap-3 sm:gap-4"
                     >
-                      <div className="flex flex-col md:flex-row gap-4 justify-between">
-                        <div className="flex gap-3.5 sm:gap-4 min-w-0">
+                      <div className="flex flex-col md:flex-row gap-3 sm:gap-4 justify-between">
+                        <div className="flex gap-3 sm:gap-4 min-w-0">
                           <button
                             type="button"
                             onClick={() => onViewPlant(task.plantId)}
@@ -784,9 +790,9 @@ export const DailyPlannerView: React.FC<DailyPlannerViewProps> = ({
                         </div>
 
                         {/* Mobile-friendly Action Buttons (>= 44px height touch targets) */}
-                        <div className="flex flex-wrap md:flex-col items-start md:items-end justify-center gap-2 shrink-0">
+                        <div className="flex flex-wrap md:flex-col items-start md:items-end justify-center gap-2.5 sm:gap-2 shrink-0">
                           {task.status !== 'completed' && (
-                            <div className="flex flex-wrap gap-2">
+                            <div className="flex flex-wrap gap-2.5 sm:gap-2">
                               <motion.button
                                 type="button"
                                 data-sound="none"

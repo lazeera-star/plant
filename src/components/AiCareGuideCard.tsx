@@ -4,7 +4,9 @@ import {
   BookOpen,
   ChevronDown,
   Droplets,
+  ExternalLink,
   Flower2,
+  Globe,
   Lightbulb,
   RefreshCw,
   Scissors,
@@ -304,6 +306,38 @@ export const AiCareGuideCard: React.FC<AiCareGuideCardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Verified Web Sources */}
+      {(() => {
+        const safeSources = (guide.sources || [])
+          .filter((s) => s?.url && /^https?:\/\//i.test(s.url))
+          .slice(0, 5);
+        if (safeSources.length === 0) return null;
+        return (
+          <div className="border-t border-[#E4DDD0] dark:border-[#2A3830] pt-3 space-y-2">
+            <p className="text-[11px] font-semibold text-[#1F4E3D] dark:text-[#9BB39E] flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>{isHi ? 'सत्यापित वेब स्रोत' : 'Verified Web Sources'}</span>
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {safeSources.map((src, idx) => (
+                <a
+                  key={`${src.url}-${idx}`}
+                  href={src.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1 text-[11px] text-[#1F4E3D] dark:text-[#D9E5DC] hover:underline"
+                >
+                  <span className="truncate max-w-[220px]">
+                    {src.publisher}: {src.title.slice(0, 42)}
+                  </span>
+                  <ExternalLink className="w-3 h-3 shrink-0 opacity-75" />
+                </a>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 };

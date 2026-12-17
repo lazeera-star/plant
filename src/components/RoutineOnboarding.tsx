@@ -409,11 +409,11 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
     <div className="space-y-5">
       {/* Presets vs Per-Day Custom selector */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="grid grid-cols-1 min-[420px]:inline-flex w-full sm:w-auto rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 border border-[#E4DDD0] dark:border-[#2A3830]">
+        <div className="grid grid-cols-1 min-[420px]:inline-flex gap-1 w-full sm:w-auto rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 border border-[#E4DDD0] dark:border-[#2A3830]">
           <button
             type="button"
             onClick={() => setScheduleMode('presets')}
-            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors min-h-[38px] ${
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors min-h-[44px] ${
               scheduleMode === 'presets'
                 ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                 : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -424,7 +424,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
           <button
             type="button"
             onClick={() => setScheduleMode('per_day')}
-            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors min-h-[38px] ${
+            className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors min-h-[44px] ${
               scheduleMode === 'per_day'
                 ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                 : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -435,13 +435,13 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
         </div>
 
         {scheduleMode === 'presets' ? (
-          <div className="inline-flex rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 border border-[#E4DDD0] dark:border-[#2A3830]">
+          <div className="inline-flex gap-1 w-full min-[375px]:w-auto rounded-xl bg-[#F3EFE6] dark:bg-[#111714] p-1 border border-[#E4DDD0] dark:border-[#2A3830]">
             {(['weekday', 'weekend'] as DayType[]).map((tab) => (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setActiveDayTab(tab)}
-                className={`rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[38px] ${
+                className={`flex-1 min-[375px]:flex-initial rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap min-h-[44px] ${
                   activeDayTab === tab
                     ? 'bg-white dark:bg-[#1A231E] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                     : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -452,7 +452,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
             ))}
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             {[1, 2, 3, 4, 5, 6, 0].map((dIdx) => {
               const hasOverride = Boolean(form.weeklyCustom?.[String(dIdx)]);
               const selected = activeDayIndex === dIdx;
@@ -461,7 +461,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                   key={dIdx}
                   type="button"
                   onClick={() => setActiveDayIndex(dIdx)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold min-h-[38px] transition-colors ${
+                  className={`rounded-lg px-3.5 py-2 text-xs font-semibold min-h-[44px] transition-colors ${
                     selected
                       ? 'bg-[#1F4E3D] text-[#FAF8F3]'
                       : hasOverride
@@ -651,7 +651,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
             <button
               type="button"
               onClick={() => addTimeBlock('freePeriods')}
-              className="inline-flex items-center gap-1 rounded-lg bg-[#EBF0EA] dark:bg-[#223028] px-3 py-1.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[36px]"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#EBF0EA] dark:bg-[#223028] px-3 py-1.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('onboarding.addFreePeriod')}
@@ -667,14 +667,14 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                   type="time"
                   value={blk.startTime}
                   onChange={(e) => updateTimeBlock('freePeriods', blk.id, { startTime: e.target.value })}
-                  className="font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[38px]"
+                  className="min-w-0 font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[44px]"
                 />
                 <span className="text-xs text-[#6B7A71]">—</span>
                 <input
                   type="time"
                   value={blk.endTime}
                   onChange={(e) => updateTimeBlock('freePeriods', blk.id, { endTime: e.target.value })}
-                  className="font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[38px]"
+                  className="min-w-0 font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[44px]"
                 />
                 <span className="font-mono-tabular text-[11px] font-medium text-[#1F4E3D] dark:text-[#9BB39E] whitespace-nowrap">
                   ({formatTimeRange12h(blk.startTime, blk.endTime, language)})
@@ -683,13 +683,13 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                   type="text"
                   value={blk.label}
                   onChange={(e) => updateTimeBlock('freePeriods', blk.id, { label: e.target.value })}
-                  className="w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[38px]"
+                  className="w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[44px]"
                 />
                 <button
                   type="button"
                   onClick={() => removeTimeBlock('freePeriods', blk.id)}
                   aria-label="Remove slot"
-                  className="p-2 text-[#C26A4A] hover:bg-[#FDF2EE] dark:hover:bg-[#3A211A] rounded-lg min-h-[38px]"
+                  className="p-2 text-[#C26A4A] hover:bg-[#FDF2EE] dark:hover:bg-[#3A211A] rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -706,7 +706,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
             <button
               type="button"
               onClick={() => addTimeBlock('busyPeriods')}
-              className="inline-flex items-center gap-1 rounded-lg bg-[#F3EFE6] dark:bg-[#223028] px-3 py-1.5 text-xs font-semibold text-[#526057] dark:text-[#D9E5DC] min-h-[36px]"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#F3EFE6] dark:bg-[#223028] px-3 py-1.5 text-xs font-semibold text-[#526057] dark:text-[#D9E5DC] min-h-[44px]"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('onboarding.addBusyPeriod')}
@@ -727,14 +727,14 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                   type="time"
                   value={blk.startTime}
                   onChange={(e) => updateTimeBlock('busyPeriods', blk.id, { startTime: e.target.value })}
-                  className="font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[38px]"
+                  className="min-w-0 font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[44px]"
                 />
                 <span className="text-xs text-[#6B7A71]">—</span>
                 <input
                   type="time"
                   value={blk.endTime}
                   onChange={(e) => updateTimeBlock('busyPeriods', blk.id, { endTime: e.target.value })}
-                  className="font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[38px]"
+                  className="min-w-0 font-mono-tabular rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2 py-1.5 text-xs min-h-[44px]"
                 />
                 <span className="font-mono-tabular text-[11px] font-medium text-[#526057] dark:text-[#B9C5BD] whitespace-nowrap">
                   ({formatTimeRange12h(blk.startTime, blk.endTime, language)})
@@ -743,13 +743,13 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                   type="text"
                   value={blk.label}
                   onChange={(e) => updateTimeBlock('busyPeriods', blk.id, { label: e.target.value })}
-                  className="w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[38px]"
+                  className="w-full sm:w-auto sm:flex-1 min-w-0 sm:min-w-[110px] rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1.5 text-xs min-h-[44px]"
                 />
                 <button
                   type="button"
                   onClick={() => removeTimeBlock('busyPeriods', blk.id)}
                   aria-label="Remove busy slot"
-                  className="p-2 text-[#C26A4A] hover:bg-[#FDF2EE] dark:hover:bg-[#3A211A] rounded-lg min-h-[38px]"
+                  className="p-2 text-[#C26A4A] hover:bg-[#FDF2EE] dark:hover:bg-[#3A211A] rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -772,7 +772,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                 key={dIdx}
                 type="button"
                 onClick={() => toggleUnavailableDay(dIdx)}
-                className={`rounded-lg px-3.5 py-2 text-xs font-medium min-h-[40px] transition-colors ${
+                className={`rounded-lg px-3.5 py-2 text-xs font-medium min-h-[44px] transition-colors ${
                   active
                     ? 'bg-[#C26A4A] text-white'
                     : 'border border-[#E4DDD0] dark:border-[#2A3830] text-[#526057] dark:text-[#B9C5BD]'
@@ -821,7 +821,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
           </div>
 
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <label className="flex items-center justify-between gap-2 min-h-[44px] cursor-pointer">
               <span className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
                 Notification Quiet Hours ({formatTimeRange12h(form.quietHoursStart || '22:30', form.quietHoursEnd || '07:00', language)})
               </span>
@@ -829,16 +829,16 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                 type="checkbox"
                 checked={Boolean(form.quietHoursEnabled)}
                 onChange={(e) => setForm((prev) => ({ ...prev, quietHoursEnabled: e.target.checked }))}
-                className="w-4 h-4 accent-[#1F4E3D]"
+                className="w-5 h-5 accent-[#1F4E3D] shrink-0"
               />
-            </div>
+            </label>
             <div className="flex items-center gap-2">
               <input
                 type="time"
                 disabled={!form.quietHoursEnabled}
                 value={form.quietHoursStart || '22:30'}
                 onChange={(e) => setForm((prev) => ({ ...prev, quietHoursStart: e.target.value }))}
-                className="flex-1 font-mono-tabular rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
+                className="min-w-0 flex-1 font-mono-tabular rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs min-h-[44px] disabled:opacity-50"
               />
               <span className="text-xs text-[#6B7A71]">—</span>
               <input
@@ -846,7 +846,7 @@ export const RoutineOnboarding: React.FC<RoutineOnboardingProps> = ({
                 disabled={!form.quietHoursEnabled}
                 value={form.quietHoursEnd || '07:00'}
                 onChange={(e) => setForm((prev) => ({ ...prev, quietHoursEnd: e.target.value }))}
-                className="flex-1 font-mono-tabular rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs min-h-[42px] disabled:opacity-50"
+                className="min-w-0 flex-1 font-mono-tabular rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-3 py-2 text-xs min-h-[44px] disabled:opacity-50"
               />
             </div>
           </div>

@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   CalendarClock,
   Check,
@@ -7,6 +8,7 @@ import {
   Droplets,
   GripVertical,
   Heart,
+  HelpCircle,
   History,
   Info,
   Loader2,
@@ -37,8 +39,10 @@ import type {
   Plant,
   PlantCareProfile,
   PlantHealthEntry,
+  PlantScanRecord,
   SupportedLanguage,
   TaskHistoryEntry,
+  WeatherCacheEntry,
 } from '../types';
 import type { PlantImageCacheMeta } from '../hooks/useSupabasePlantify';
 import { ExplainSimplyButton } from './ExplainSimplyButton';
@@ -73,6 +77,8 @@ interface PostageStampPlantCardProps {
   careTask?: CareTask;
   careLogs?: TaskHistoryEntry[];
   healthEntries?: PlantHealthEntry[];
+  plantScans?: PlantScanRecord[];
+  weatherCache?: WeatherCacheEntry | null;
   todayStr: string;
   language: SupportedLanguage;
   stampFrame?: StampFrameId;
@@ -94,6 +100,8 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
   careTask,
   careLogs = [],
   healthEntries = [],
+  plantScans = [],
+  weatherCache = null,
   todayStr,
   language,
   stampFrame = 'classic_perforated',
@@ -190,6 +198,14 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
     [healthEntries, plant.id],
   );
 
+  const plantDiagnoseScans = useMemo(
+    () =>
+      plantScans
+        .filter((s) => s.plantId === plant.id && s.mode === 'diagnose')
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))),
+    [plant.id, plantScans],
+  );
+
   const happiness = useMemo(
     () =>
       computePlantHappiness({
@@ -197,9 +213,13 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
         careLogs,
         careTask,
         nextDueDate: rawRow?.next_due_date,
+        healthEntries,
+        plantScans,
+        careProfile,
+        weatherCache,
         todayStr,
       }),
-    [careLogs, careTask, plant, rawRow?.next_due_date, todayStr],
+    [careLogs, careProfile, careTask, healthEntries, plant, plantScans, rawRow?.next_due_date, todayStr, weatherCache],
   );
 
   const cosmeticFrameClass =
@@ -409,7 +429,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
       onDragEnd={() => onDragEndPlant?.()}
       onKeyDown={handleCardKeyDown}
       data-testid={`plant-stamp-card-${plant.id}`}
-      className="group/card stamp-card-interactive stamp-flip-scene relative h-[520px] min-[375px]:h-[504px] sm:h-[468px] w-full"
+      className="group/card stamp-card-interactive stamp-flip-scene relative h-[536px] min-[375px]:h-[516px] sm:h-[468px] w-full"
     >
       <div
         data-testid={`plant-stamp-flipper-${plant.id}`}
@@ -427,7 +447,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
         >
           <div className={`h-full rounded-xl bg-[#E4EAD9] dark:bg-[#1C2922] border border-[#CBD5BC] dark:border-[#2C3E34] group-hover/card:border-[#9EB59D] dark:group-hover/card:border-[#415C4D] transition-colors duration-200 overflow-hidden flex flex-col justify-between ${cosmeticFrameClass}`}>
             {/* Postmark Header with Real Date */}
-            <div className="shrink-0 px-3 pt-2 pb-1.5 flex items-center justify-between gap-2 border-b border-dashed border-[#123524]/18 dark:border-[#E4EAD9]/15">
+            <div className="shrink-0 px-3.5 sm:px-3 pt-2.5 sm:pt-2 pb-2 sm:pb-1.5 flex items-center justify-between gap-2 border-b border-dashed border-[#123524]/18 dark:border-[#E4EAD9]/15">
               <div className="flex items-center gap-1.5 min-w-0 text-[10px] font-mono-tabular font-semibold tracking-wider uppercase text-[#123524]/85 dark:text-[#B9CEBE]">
                 <GripVertical className="w-3.5 h-3.5 opacity-60 cursor-grab shrink-0" aria-hidden="true" />
                 <span
@@ -446,9 +466,9 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
             </div>
 
             {/* Stamp Image Window */}
-            <div className="shrink-0 px-3 pt-2.5">
+            <div className="shrink-0 px-3.5 sm:px-3 pt-2.5">
               <div
-                className={`relative rounded-xl overflow-hidden border-2 border-white dark:border-[#2B3B32] shadow-sm group-hover/card:shadow-md bg-white dark:bg-[#111714] h-[144px] min-[375px]:h-[156px] sm:h-[172px] transition-[transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+                className={`relative rounded-xl overflow-hidden border-2 border-white dark:border-[#2B3B32] shadow-sm group-hover/card:shadow-md bg-white dark:bg-[#111714] h-[148px] min-[375px]:h-[158px] sm:h-[172px] transition-[transform,box-shadow] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
                   showSplash && !reduceMotion ? 'scale-[1.03] -translate-y-1' : ''
                 }`}
               >
@@ -573,7 +593,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
             </div>
 
             {/* Common-Name-First Typography & Room / Countdown */}
-            <div className="px-3 py-2 sm:px-3.5 sm:py-2.5 space-y-1.5 flex-1 min-h-0 overflow-hidden">
+            <div className="px-3.5 py-2.5 space-y-2 sm:space-y-1.5 flex-1 min-h-0 overflow-hidden">
               <div className="min-w-0">
                 <button
                   type="button"
@@ -616,44 +636,85 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
                 </span>
               </div>
 
-              {/* Positive-Only Plant Happiness Meter */}
+              {/* Evidence-Based Plant Health & Condition Meter */}
               <div
                 data-testid={`plant-happiness-${plant.id}`}
+                data-health-tier={happiness.tier}
                 title={isHi ? happiness.messageHi : happiness.messageEn}
-                className="pt-0.5 space-y-1"
+                className="pt-0.5 space-y-1.5 sm:space-y-1"
               >
                 <div className="flex items-center justify-between gap-2 text-[10px]">
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#123524] dark:text-[#CFE1D2] truncate">
-                    <Heart className="w-3 h-3 text-[#2E7D52] dark:text-[#86EFAC] shrink-0" aria-hidden="true" />
+                  <span
+                    className={`inline-flex items-center gap-1 font-semibold truncate ${
+                      happiness.tier === 'unassessed'
+                        ? 'text-[#526057] dark:text-[#B9C5BD]'
+                        : happiness.tier === 'needs_attention'
+                        ? 'text-[#B34B2D] dark:text-[#F4A088]'
+                        : happiness.tier === 'needs_boost'
+                        ? 'text-[#8F530B] dark:text-[#F3C969]'
+                        : 'text-[#123524] dark:text-[#CFE1D2]'
+                    }`}
+                  >
+                    {happiness.tier === 'unassessed' ? (
+                      <HelpCircle className="w-3 h-3 text-[#6B7A71] dark:text-[#9BB39E] shrink-0" aria-hidden="true" />
+                    ) : happiness.tier === 'needs_attention' ? (
+                      <AlertTriangle className="w-3 h-3 text-[#C26A4A] dark:text-[#F4A088] shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Heart
+                        className={`w-3 h-3 shrink-0 ${
+                          happiness.tier === 'needs_boost'
+                            ? 'text-[#D97706] dark:text-[#F3C969]'
+                            : 'text-[#2E7D52] dark:text-[#86EFAC]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                     <span className="truncate">{isHi ? happiness.labelHi : happiness.labelEn}</span>
                   </span>
                   <span className="font-mono-tabular font-semibold text-[#355342] dark:text-[#A9CBB2] shrink-0">
-                    {happiness.score}%
+                    {happiness.score === null
+                      ? isHi
+                        ? 'अज्ञात'
+                        : 'Unassessed'
+                      : `${happiness.score}%`}
                   </span>
                 </div>
-                <div
-                  role="progressbar"
-                  aria-label={isHi ? 'पौधे की खुशहाली' : 'Plant happiness'}
-                  aria-valuenow={happiness.score}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  className="h-1.5 w-full rounded-full bg-white/75 dark:bg-[#111714] overflow-hidden"
-                >
+                {happiness.score === null ? (
                   <div
-                    className={`h-full rounded-full transition-[width] duration-300 ${
-                      happiness.tier === 'thriving'
-                        ? 'bg-[#1F6E4A] dark:bg-[#7AD09B]'
-                        : happiness.tier === 'happy'
-                        ? 'bg-[#4C8C62] dark:bg-[#9CC9A8]'
-                        : 'bg-[#D99B38] dark:bg-[#F3C969]'
-                    }`}
-                    style={{ width: `${happiness.score}%` }}
+                    role="progressbar"
+                    aria-label={isHi ? 'पौधे की स्थिति' : 'Plant condition status'}
+                    aria-valuetext={isHi ? 'अभी जांच नहीं हुई' : 'Unassessed'}
+                    className="h-1.5 w-full rounded-full border border-dashed border-[#8E9B92]/55 dark:border-[#495E51] bg-white/60 dark:bg-[#111714]"
                   />
-                </div>
+                ) : (
+                  <div
+                    role="progressbar"
+                    aria-label={isHi ? 'पौधे की स्थिति' : 'Plant condition status'}
+                    aria-valuenow={happiness.score}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="h-1.5 w-full rounded-full bg-white/75 dark:bg-[#111714] overflow-hidden"
+                  >
+                    <div
+                      className={`h-full rounded-full transition-[width] duration-300 ${
+                        happiness.tier === 'thriving'
+                          ? 'bg-[#1F6E4A] dark:bg-[#7AD09B]'
+                          : happiness.tier === 'happy'
+                          ? 'bg-[#4C8C62] dark:bg-[#9CC9A8]'
+                          : happiness.tier === 'needs_boost'
+                          ? 'bg-[#D99B38] dark:bg-[#F3C969]'
+                          : 'bg-[#C26A4A] dark:bg-[#F4A088]'
+                      }`}
+                      style={{ width: `${happiness.score}%` }}
+                    />
+                  </div>
+                )}
                 <p className="text-[10px] text-[#355342] dark:text-[#B9C5BD] truncate">
-                  {localizedWeatherHint && !careTask?.weatherOverrideKept
+                  {localizedWeatherHint && !careTask?.weatherOverrideKept && happiness.tier !== 'needs_attention'
                     ? localizedWeatherHint
-                    : happiness.tier === 'needs_boost'
+                    : happiness.tier === 'unassessed' ||
+                      happiness.tier === 'needs_attention' ||
+                      happiness.tier === 'needs_boost'
                     ? isHi
                       ? happiness.messageHi
                       : happiness.messageEn
@@ -669,7 +730,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
             </div>
 
             {/* Tactile One-Handed Action Row: Water + Details (48px touch targets) */}
-            <div className="shrink-0 px-3 pb-2.5 pt-2 border-t border-dashed border-[#123524]/15 dark:border-[#E4EAD9]/15 grid grid-cols-2 gap-2">
+            <div className="shrink-0 px-3.5 sm:px-3 pb-3 sm:pb-2.5 pt-2.5 sm:pt-2 border-t border-dashed border-[#123524]/15 dark:border-[#E4EAD9]/15 grid grid-cols-2 gap-2.5 sm:gap-2">
               <button
                 type="button"
                 data-sound="none"
@@ -726,7 +787,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
         >
           <div className={`h-full rounded-xl bg-[#FAF7EE] dark:bg-[#17211B] border border-[#CBD5BC] dark:border-[#2C3E34] flex flex-col overflow-hidden ${cosmeticFrameClass}`}>
             {/* Fixed Back Header */}
-            <div className="shrink-0 px-3 sm:px-4 pt-3 sm:pt-3.5 pb-2.5 flex items-start justify-between gap-2 border-b border-[#E4DDD0] dark:border-[#2A3830]">
+            <div className="shrink-0 px-3.5 sm:px-4 pt-3.5 pb-2.5 flex items-start justify-between gap-2.5 border-b border-[#E4DDD0] dark:border-[#2A3830]">
               <div className="min-w-0">
                 <h3 className="font-display text-base font-semibold text-[#123524] dark:text-[#F3EFE6] truncate">
                   {displayName}
@@ -754,16 +815,35 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
             {/* Internally Scrollable Back Body (never changes card height) */}
             <div
               data-testid={`stamp-back-scroll-${plant.id}`}
-              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 space-y-3"
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 py-3.5 sm:py-3 space-y-3.5 sm:space-y-3"
             >
-              {/* Positive Plant Happiness & Encouraging Recovery Note */}
-              <div className="rounded-xl border border-[#CBD5BC] dark:border-[#2C3E34] bg-white/85 dark:bg-[#141E18] p-2.5 space-y-1.5">
+              {/* Dynamic Plant Condition Summary */}
+              <div className="rounded-xl border border-[#CBD5BC] dark:border-[#2C3E34] bg-white/85 dark:bg-[#141E18] p-3 sm:p-2.5 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-[#123524] dark:text-[#D9E5DC]">
                   <span className="inline-flex items-center gap-1.5">
-                    <Heart className="w-3.5 h-3.5 text-[#2E7D52] dark:text-[#86EFAC]" aria-hidden="true" />
+                    {happiness.tier === 'unassessed' ? (
+                      <HelpCircle className="w-3.5 h-3.5 text-[#6B7A71] dark:text-[#9BB39E]" aria-hidden="true" />
+                    ) : happiness.tier === 'needs_attention' ? (
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#C26A4A] dark:text-[#F4A088]" aria-hidden="true" />
+                    ) : (
+                      <Heart
+                        className={`w-3.5 h-3.5 ${
+                          happiness.tier === 'needs_boost'
+                            ? 'text-[#D97706] dark:text-[#F3C969]'
+                            : 'text-[#2E7D52] dark:text-[#86EFAC]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                     <span>{isHi ? happiness.labelHi : happiness.labelEn}</span>
                   </span>
-                  <span className="font-mono-tabular">{happiness.score}%</span>
+                  <span className="font-mono-tabular">
+                    {happiness.score === null
+                      ? isHi
+                        ? 'अज्ञात'
+                        : 'Unassessed'
+                      : `${happiness.score}%`}
+                  </span>
                 </div>
                 <p className="text-[11px] text-[#355342] dark:text-[#B9C5BD] leading-snug">
                   {isHi ? happiness.messageHi : happiness.messageEn}
@@ -820,13 +900,7 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
                   <History className="w-3.5 h-3.5" />
                   <span>{isHi ? 'हाल का देखभाल इतिहास' : 'Recent care & health log'}</span>
                 </p>
-                {plantHistory.length === 0 ? (
-                  <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] rounded-lg bg-white/80 dark:bg-[#141E18] px-2.5 py-2 border border-[#E4DDD0]/70 dark:border-[#2A3830]">
-                    {isHi
-                      ? 'कोई समस्या दर्ज नहीं — स्वस्थ और समय पर!'
-                      : 'No logged leaf stress — thriving on schedule.'}
-                  </p>
-                ) : (
+                {plantHistory.length > 0 ? (
                   plantHistory.map((h) => (
                     <div
                       key={h.id}
@@ -835,12 +909,31 @@ export const PostageStampPlantCard: React.FC<PostageStampPlantCardProps> = React
                       <span className="font-semibold">{h.issueType}</span> · {h.description}
                     </div>
                   ))
+                ) : plantDiagnoseScans.length > 0 ? (
+                  <div className="rounded-lg bg-white/80 dark:bg-[#141E18] px-2.5 py-2 border border-[#E4DDD0]/70 dark:border-[#2A3830] text-[11px] text-[#1D2923] dark:text-[#E5EBE7]">
+                    <span className="font-semibold">
+                      {plantDiagnoseScans[0].likelyIssue || (isHi ? 'पत्ती स्वास्थ्य स्कैन' : 'Leaf scan')}:
+                    </span>{' '}
+                    {plantDiagnoseScans[0].explanation}
+                  </div>
+                ) : !happiness.assessed ? (
+                  <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] rounded-lg bg-white/80 dark:bg-[#141E18] px-2.5 py-2 border border-dashed border-[#CBD5BC] dark:border-[#2A3830]">
+                    {isHi
+                      ? 'अभी कोई स्वास्थ्य जांच या देखभाल लॉग दर्ज नहीं है — स्थिति जांचने के लिए पत्तियाँ देखें या पानी दर्ज करें।'
+                      : 'No health check or care logs recorded yet — inspect leaves or log watering to assess status.'}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] rounded-lg bg-white/80 dark:bg-[#141E18] px-2.5 py-2 border border-[#E4DDD0]/70 dark:border-[#2A3830]">
+                    {isHi
+                      ? 'देखभाल लॉग दर्ज हैं — अभी कोई पत्तियों की समस्या दर्ज नहीं है।'
+                      : 'Care actions logged — no leaf health issues recorded yet.'}
+                  </p>
                 )}
               </div>
             </div>
 
             {/* Fixed Back Footer */}
-            <div className="shrink-0 px-4 py-2.5 border-t border-[#E4DDD0] dark:border-[#2A3830] flex items-center justify-between gap-2 bg-[#FAF7EE] dark:bg-[#17211B]">
+            <div className="shrink-0 px-3.5 sm:px-4 py-2.5 border-t border-[#E4DDD0] dark:border-[#2A3830] flex items-center justify-between gap-2 bg-[#FAF7EE] dark:bg-[#17211B]">
               <button
                 type="button"
                 tabIndex={flipped ? 0 : -1}

@@ -347,20 +347,177 @@ export interface PlantCatalogRow {
   source_attribution?: string;
 }
 
+import { PLANTS_CATALOG_SEED } from '../src/data/plantsCatalogSeed.ts';
+
 function sanitizePostgrestOrValue(raw: string): string {
-  // Strip PostgREST logical-operator delimiters so user input cannot alter filter grammar
-  return raw.replace(/[,()"'\\*]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Strip PostgREST logical-operator and array delimiters so user input cannot alter filter grammar
+  return raw.replace(/[,()"'\\*{}\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function normalizeCatalogMatchText(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9\u0900-\u097f\u0c80-\u0cff]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractNameVariants(rawValues: Array<string | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushTerm = (candidate: string) => {
+    const clean = sanitizePostgrestOrValue(sanitizeText(candidate, 120));
+    if (clean.length < 2) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  };
+
+  for (const val of rawValues) {
+    if (!val) continue;
+    pushTerm(val);
+    // Extract parenthetical transliterations/aliases e.g. "Bitter Gourd (Karela)" -> "Bitter Gourd", "Karela"
+    const parenMatches = val.match(/\(([^)]+)\)/g) || [];
+    for (const m of parenMatches) {
+      pushTerm(m.slice(1, -1));
+    }
+    const strippedParen = val.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+    if (strippedParen && strippedParen !== val) {
+      pushTerm(strippedParen);
+    }
+    // Split slash- or comma-separated aliases e.g. "Tulsi / Holy Basil"
+    for (const part of val.split(/[\/|,;]+/)) {
+      pushTerm(part);
+    }
+  }
+  return out.slice(0, 6);
+}
+
+const INDIAN_TRANSLITERATION_ALIASES: Record<string, string[]> = {
+  tulsi: ['holy basil', 'ocimum tenuiflorum', 'ocimum sanctum', 'तुलसी'],
+  'holy basil': ['tulsi', 'ocimum tenuiflorum', 'तुलसी'],
+  'kadi patta': ['curry leaf', 'curry leaves', 'kadipatta', 'karivepaku', 'murraya koenigii'],
+  kadipatta: ['curry leaf', 'kadi patta', 'murraya koenigii'],
+  'curry leaf': ['kadi patta', 'kadipatta', 'murraya koenigii'],
+  gudhal: ['hibiscus', 'hibiscus rosa sinensis', 'shoe flower', 'गुड़हल'],
+  hibiscus: ['gudhal', 'hibiscus rosa sinensis', 'गुड़हल'],
+  mogra: ['arabian jasmine', 'jasminum sambac', 'chameli', 'मोगरा'],
+  chameli: ['jasmine', 'jasminum', 'mogra', 'चमेली'],
+  pudina: ['mint', 'mentha', 'पुदीना'],
+  mint: ['pudina', 'mentha', 'पुदीना'],
+  dhaniya: ['coriander', 'cilantro', 'coriandrum sativum', 'धनिया'],
+  coriander: ['dhaniya', 'cilantro', 'coriandrum sativum'],
+  methi: ['fenugreek', 'trigonella foenum graecum', 'मेथी'],
+  palak: ['spinach', 'spinacia oleracea', 'पालक'],
+  haldi: ['turmeric', 'curcuma longa', 'हल्दी'],
+  adrak: ['ginger', 'zingiber officinale', 'अदरक'],
+  neem: ['azadirachta indica', 'नीम'],
+  amla: ['indian gooseberry', 'phyllanthus emblica', 'आंवला'],
+  giloy: ['tinospora cordifolia', 'guduchi', 'गिलोय'],
+  ashwagandha: ['withania somnifera', 'अश्वगंधा'],
+  brahmi: ['bacopa monnieri', 'ब्राह्मी'],
+  karela: ['bitter gourd', 'momordica charantia', 'करेला'],
+  lauki: ['bottle gourd', 'lagenaria siceraria', 'लौकी'],
+  bhindi: ['okra', 'lady finger', 'abelmoschus esculentus', 'भिंडी'],
+  'money plant': ['golden pothos', 'epipremnum aureum', 'pothos', 'मनी प्लांट'],
+  'golden pothos': ['money plant', 'epipremnum aureum'],
+  'snake plant': ['dracaena trifasciata', 'sansevieria trifasciata', 'mother in laws tongue'],
+  aloevera: ['aloe vera', 'ghritkumari', 'aloe barbadensis'],
+  ghritkumari: ['aloe vera', 'aloe barbadensis miller', 'एलोवेरा'],
+};
+
+function expandAliasTerms(terms: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const add = (t: string) => {
+    const clean = sanitizePostgrestOrValue(t);
+    if (clean.length < 2) return;
+    const k = clean.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(clean);
+    }
+  };
+
+  for (const t of terms) {
+    add(t);
+    const norm = normalizeCatalogMatchText(t);
+    const aliases = INDIAN_TRANSLITERATION_ALIASES[norm];
+    if (aliases) {
+      for (const a of aliases) add(a);
+    }
+  }
+  return out.slice(0, 8);
+}
+
+function buildRowAliases(row: PlantCatalogRow): string[] {
+  const aliases: string[] = [];
+  if (row.hindi_name) aliases.push(row.hindi_name);
+  if (row.kannada_name) aliases.push(row.kannada_name);
+  if (row.regional_names) {
+    for (const part of row.regional_names.split(/[,;|/]+/)) {
+      const cleaned = part.replace(/\([^)]*\)/g, '').trim();
+      if (cleaned) aliases.push(cleaned);
+    }
+  }
+  if (Array.isArray(row.synonyms)) {
+    for (const syn of row.synonyms) {
+      if (syn) aliases.push(syn);
+    }
+  }
+  return aliases;
+}
+
+function rankCatalogRowMatch(
+  row: PlantCatalogRow,
+  cleanId: string,
+  cleanSci: string,
+  terms: string[],
+): number {
+  const rowId = String(row.id || '').toLowerCase();
+  const rowSci = normalizeCatalogMatchText(row.scientific_name || '');
+  const rowCommon = normalizeCatalogMatchText(row.common_name || '');
+  const rowCommonFull = String(row.common_name || '').toLowerCase();
+  const rowAliases = buildRowAliases(row).map((a) => normalizeCatalogMatchText(a)).filter(Boolean);
+
+  if (cleanId && rowId === cleanId.toLowerCase()) return 1000;
+
+  const normSci = normalizeCatalogMatchText(cleanSci);
+  if (normSci) {
+    if (rowSci === normSci) return 900;
+    if (rowSci.includes(normSci) || normSci.includes(rowSci)) return 820;
+    if (rowAliases.some((a) => a === normSci || a.includes(normSci))) return 780;
+  }
+
+  for (const term of terms) {
+    const normTerm = normalizeCatalogMatchText(term);
+    if (!normTerm) continue;
+    if (rowCommon === normTerm) return 750;
+    if (rowSci === normTerm) return 740;
+    if (rowCommonFull.includes(term.toLowerCase()) || rowCommon.includes(normTerm)) return 680;
+    if (rowAliases.some((a) => a === normTerm)) return 650;
+    if (rowAliases.some((a) => a.includes(normTerm) || normTerm.includes(a))) return 590;
+  }
+
+  return 100;
 }
 
 /**
  * Looks up a matching row in Supabase `public.plant_catalog` (if that table exists)
  * in ONE combined PostgREST `or=(...)` round-trip using the caller's Bearer token + anon key.
- * Priority when multiple rows match: exact `id` > `scientific_name` > `common_name`.
+ * Matches Latin name, common name, Hindi/Kannada/regional names, and aliases/synonyms.
+ * Priority when multiple rows match: exact `id` > `scientific_name` > `common_name` > aliases.
  */
 export async function lookupPlantCatalogRow(params: {
   plantId?: string;
   commonName?: string;
   scientificName?: string;
+  aliases?: string[];
   authHeader?: string;
 }): Promise<PlantCatalogRow | null> {
   const creds = getSupabaseServerCreds();
@@ -369,43 +526,66 @@ export async function lookupPlantCatalogRow(params: {
   }
 
   const cleanId = sanitizePostgrestOrValue(sanitizeText(params.plantId || '', 120));
-  const cleanName = sanitizePostgrestOrValue(sanitizeText(params.commonName || '', 120));
   const rawSci = sanitizeText(params.scientificName || '', 140).trim();
   const cleanSci =
     rawSci && rawSci !== 'Species to confirm' && rawSci !== 'Species undetermined'
       ? sanitizePostgrestOrValue(rawSci)
       : '';
+  const nameTerms = expandAliasTerms(
+    extractNameVariants([params.commonName, ...(params.aliases || [])]),
+  );
 
-  const clauses: string[] = [];
+  const baseClauses: string[] = [];
   if (cleanId) {
-    clauses.push(`id.eq.${cleanId}`);
+    baseClauses.push(`id.eq.${cleanId}`);
   }
   if (cleanSci) {
-    clauses.push(`scientific_name.ilike.*${cleanSci}*`);
+    baseClauses.push(`scientific_name.ilike.*${cleanSci}*`);
   }
-  if (cleanName) {
-    clauses.push(`common_name.ilike.*${cleanName}*`);
+  for (const term of nameTerms.slice(0, 3)) {
+    baseClauses.push(`common_name.ilike.*${term}*`);
   }
-  if (clauses.length === 0) {
+  if (baseClauses.length === 0) {
     return null;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
-  try {
+  const expandedClauses = [...baseClauses];
+  for (const term of nameTerms.slice(0, 3)) {
+    expandedClauses.push(`hindi_name.ilike.*${term}*`);
+    expandedClauses.push(`kannada_name.ilike.*${term}*`);
+    expandedClauses.push(`regional_names.ilike.*${term}*`);
+  }
+  if (cleanSci) {
+    expandedClauses.push(`synonyms.cs.{${cleanSci}}`);
+  }
+  for (const term of nameTerms.slice(0, 2)) {
+    expandedClauses.push(`synonyms.cs.{${term}}`);
+  }
+
+  const runCatalogOrQuery = async (clauses: string[], signal: AbortSignal) => {
     const orExpr = encodeURIComponent(`(${clauses.join(',')})`);
-    const resp = await fetch(
+    return fetch(
       `${creds.url}/rest/v1/plant_catalog?select=*&or=${orExpr}&limit=5`,
       {
         method: 'GET',
         headers: {
           apikey: creds.anonKey,
-          Authorization: params.authHeader,
+          Authorization: params.authHeader!,
           Accept: 'application/json',
         },
-        signal: controller.signal,
+        signal,
       },
     );
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    let resp = await runCatalogOrQuery(expandedClauses, controller.signal);
+    if (!resp.ok && resp.status === 400 && expandedClauses.length > baseClauses.length) {
+      // Graceful fallback if optional Indian/alias columns have not been migrated yet
+      resp = await runCatalogOrQuery(baseClauses, controller.signal);
+    }
     if (!resp.ok) {
       return null;
     }
@@ -416,29 +596,140 @@ export async function lookupPlantCatalogRow(params: {
       return null;
     }
 
-    // Preserve deterministic match priority: exact id -> scientific_name -> common_name
-    const lowerId = cleanId.toLowerCase();
-    const lowerSci = cleanSci.toLowerCase();
-    const lowerName = cleanName.toLowerCase();
-
-    if (lowerId) {
-      const idHit = rows.find((r) => String(r?.id || '').toLowerCase() === lowerId);
-      if (idHit) return idHit;
+    let bestRow = rows[0] ?? null;
+    let bestScore = -1;
+    for (const row of rows) {
+      const score = rankCatalogRowMatch(row, cleanId, cleanSci, nameTerms);
+      if (score > bestScore) {
+        bestScore = score;
+        bestRow = row;
+      }
     }
-    if (lowerSci) {
-      const sciHit = rows.find((r) => String(r?.scientific_name || '').toLowerCase().includes(lowerSci));
-      if (sciHit) return sciHit;
-    }
-    if (lowerName) {
-      const nameHit = rows.find((r) => String(r?.common_name || '').toLowerCase().includes(lowerName));
-      if (nameHit) return nameHit;
-    }
-    return rows[0] ?? null;
+    return bestRow;
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function lookupSeededPlantCatalogRow(params: {
+  plantId?: string;
+  commonName?: string;
+  scientificName?: string;
+  aliases?: string[];
+}): PlantCatalogRow | null {
+  const cleanId = sanitizeText(params.plantId || '', 120).trim().toLowerCase();
+  const rawSci = sanitizeText(params.scientificName || '', 140).trim();
+  const cleanSci =
+    rawSci && rawSci !== 'Species to confirm' && rawSci !== 'Species undetermined'
+      ? normalizeCatalogMatchText(rawSci)
+      : '';
+  const nameTerms = expandAliasTerms(
+    extractNameVariants([params.commonName, ...(params.aliases || [])]),
+  ).map((t) => normalizeCatalogMatchText(t)).filter((t) => t.length >= 2);
+
+  if (!cleanId && !cleanSci && nameTerms.length === 0) {
+    return null;
+  }
+
+  let bestItem: (typeof PLANTS_CATALOG_SEED)[number] | null = null;
+  let bestScore = 0;
+
+  for (const item of PLANTS_CATALOG_SEED) {
+    let score = 0;
+    const itemId = item.id.toLowerCase();
+    const itemSci = normalizeCatalogMatchText(item.scientificName);
+    const itemCommon = normalizeCatalogMatchText(item.commonName);
+    const itemRawCommon = item.commonName.toLowerCase();
+    const itemParenAliases = (item.commonName.match(/\(([^)]+)\)/g) || [])
+      .map((m) => normalizeCatalogMatchText(m.slice(1, -1)))
+      .filter(Boolean);
+    const itemRegionalAliases = [
+      item.hindiName,
+      item.kannadaName,
+      ...(item.regionalNames ? item.regionalNames.split(/[,;|/]+/) : []),
+      ...(item.synonyms || []),
+    ]
+      .map((v) => normalizeCatalogMatchText(v || ''))
+      .filter((v) => v.length >= 2);
+
+    if (cleanId && itemId === cleanId) {
+      score = Math.max(score, 1000);
+    }
+    if (cleanSci) {
+      if (itemSci === cleanSci) score = Math.max(score, 950);
+      else if (itemSci.includes(cleanSci) || cleanSci.includes(itemSci)) score = Math.max(score, 850);
+      else if (itemRegionalAliases.some((a) => a === cleanSci)) score = Math.max(score, 820);
+    }
+
+    for (const term of nameTerms) {
+      if (itemCommon === term || itemParenAliases.includes(term)) {
+        score = Math.max(score, 800);
+      } else if (itemRegionalAliases.some((a) => a === term)) {
+        score = Math.max(score, 760);
+      } else if (itemRawCommon.includes(term) || itemCommon.includes(term)) {
+        score = Math.max(score, 680);
+      } else if (itemRegionalAliases.some((a) => a.includes(term) || (term.length >= 4 && term.includes(a)))) {
+        score = Math.max(score, 620);
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestItem = item;
+    }
+  }
+
+  if (!bestItem || bestScore < 600) {
+    return null;
+  }
+
+  return {
+    id: bestItem.id,
+    common_name: bestItem.commonName,
+    scientific_name: bestItem.scientificName,
+    hindi_name: bestItem.hindiName,
+    kannada_name: bestItem.kannadaName,
+    regional_names: bestItem.regionalNames,
+    synonyms: bestItem.synonyms,
+    family: bestItem.family,
+    category: bestItem.category,
+    care_summary: bestItem.careSummary,
+    light_needs: bestItem.lightNeeds,
+    light_description: bestItem.lightDescription,
+    water_frequency_days: bestItem.waterFrequencyDays,
+    watering_guidance: bestItem.wateringGuidance,
+    fertilizing_interval_days: bestItem.fertilizingIntervalDays,
+    fertilizer_type: bestItem.fertilizerType,
+    pruning_interval_days: bestItem.pruningIntervalDays,
+    humidity: bestItem.humidity,
+    temperature_range: bestItem.temperatureRange,
+    soil_type: bestItem.soilType,
+    pet_safe: bestItem.petSafe,
+    toxicity_to_pets: bestItem.toxicityToPets,
+    indoor_outdoor: bestItem.indoorOutdoor,
+    source_url: bestItem.sourceUrl,
+    source_attribution: bestItem.sourceAttribution,
+  };
+}
+
+export async function matchPlantCatalogEntry(params: {
+  plantId?: string;
+  commonName?: string;
+  scientificName?: string;
+  aliases?: string[];
+  authHeader?: string;
+}): Promise<{ row: PlantCatalogRow; source: 'supabase_plant_catalog' | 'seeded_plant_catalog' } | null> {
+  const remote = await lookupPlantCatalogRow(params);
+  if (remote) {
+    return { row: remote, source: 'supabase_plant_catalog' };
+  }
+  const seeded = lookupSeededPlantCatalogRow(params);
+  if (seeded) {
+    return { row: seeded, source: 'seeded_plant_catalog' };
+  }
+  return null;
 }
 
 const CARE_GUIDE_MEMORY_TTL_MS = 6 * 60 * 60 * 1000;

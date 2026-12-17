@@ -186,6 +186,49 @@ const OVERRIDES_KEY_PREFIX = 'plantify_supa_overrides_';
 const CARE_LOGS_KEY_PREFIX = 'plantify_supa_carelogs_';
 const PREFS_KEY_PREFIX = 'plantify_supa_prefs_';
 const WEATHER_KEY_PREFIX = 'plantify_supa_weather_';
+
+export interface SavedWeatherLocation {
+  label: string;
+  lat?: number;
+  lon?: number;
+  source: 'city' | 'gps';
+  updatedAt: string;
+}
+
+export function resolveRestoredWeatherLocation(
+  prefs: { homeCity?: string; weatherLocation?: SavedWeatherLocation } | null | undefined,
+  weather: WeatherCacheEntry | null | undefined,
+): SavedWeatherLocation | null {
+  if (prefs?.weatherLocation && typeof prefs.weatherLocation.label === 'string' && prefs.weatherLocation.label.trim()) {
+    return {
+      label: prefs.weatherLocation.label.trim(),
+      lat: typeof prefs.weatherLocation.lat === 'number' ? prefs.weatherLocation.lat : undefined,
+      lon: typeof prefs.weatherLocation.lon === 'number' ? prefs.weatherLocation.lon : undefined,
+      source: prefs.weatherLocation.source === 'gps' ? 'gps' : 'city',
+      updatedAt: prefs.weatherLocation.updatedAt || new Date().toISOString(),
+    };
+  }
+  const city = typeof prefs?.homeCity === 'string' ? prefs.homeCity.trim() : '';
+  if (city) {
+    return {
+      label: city,
+      lat: typeof weather?.latitude === 'number' ? weather.latitude : undefined,
+      lon: typeof weather?.longitude === 'number' ? weather.longitude : undefined,
+      source: 'city',
+      updatedAt: weather?.fetchedAt || new Date().toISOString(),
+    };
+  }
+  if (weather?.locationLabel?.trim()) {
+    return {
+      label: weather.locationLabel.trim(),
+      lat: typeof weather.latitude === 'number' ? weather.latitude : undefined,
+      lon: typeof weather.longitude === 'number' ? weather.longitude : undefined,
+      source: 'city',
+      updatedAt: weather.fetchedAt || new Date().toISOString(),
+    };
+  }
+  return null;
+}
 const HEALTH_KEY_PREFIX = 'plantify_supa_health_';
 const SCANS_KEY_PREFIX = 'plantify_supa_scans_';
 const SEARCH_CACHE_SESSION_KEY = 'plantify_plant_search_cache_v1';
@@ -515,10 +558,13 @@ export function useSupabasePlantify() {
   const [themePref, setThemePref] = useState<ThemePreference>('system');
   const [ownerNamePref, setOwnerNamePref] = useState<string>('');
   const [ownerNamePromptDismissed, setOwnerNamePromptDismissed] = useState<boolean>(false);
+  const [homeCityPref, setHomeCityPref] = useState<string>('');
+  const [savedLocationPref, setSavedLocationPref] = useState<SavedWeatherLocation | null>(null);
   const [weatherCache, setWeatherCache] = useState<WeatherCacheEntry | null>(null);
   const [weatherBusy, setWeatherBusy] = useState(false);
   const [replanBusy, setReplanBusy] = useState(false);
   const [weatherError, setWeatherError] = useState<string | null>(null);
+  const autoWeatherAttemptedRef = useRef<string | null>(null);
 
   const [healthHistory, setHealthHistory] = useState<PlantHealthEntry[]>([]);
   const [plantScans, setPlantScans] = useState<PlantScanRecord[]>([]);
@@ -793,6 +839,9 @@ export function useSupabasePlantify() {
         setSchedule(null);
         setOwnerNamePref('');
         setOwnerNamePromptDismissed(false);
+        setHomeCityPref('');
+        setSavedLocationPref(null);
+        setWeatherCache(null);
         setHealthHistory([]);
         setPlantScans([]);
         setLoading(false);
@@ -830,6 +879,7 @@ export function useSupabasePlantify() {
           language?: SupportedLanguage;
           theme?: ThemePreference;
           homeCity?: string;
+          weatherLocation?: SavedWeatherLocation;
           ownerName?: string;
           ownerNamePromptDismissed?: boolean;
         }>(`${PREFS_KEY_PREFIX}${nextUser.id}`, {});
@@ -837,6 +887,7 @@ export function useSupabasePlantify() {
           `${WEATHER_KEY_PREFIX}${nextUser.id}`,
           null,
         );
+        const restoredLocation = resolveRestoredWeatherLocation(storedPrefs, storedWeather);
         const storedHealth = readJsonStorage<PlantHealthEntry[]>(
           `${HEALTH_KEY_PREFIX}${nextUser.id}`,
           [],
@@ -854,6 +905,15 @@ export function useSupabasePlantify() {
         if (storedPrefs.theme) setThemePref(storedPrefs.theme);
         setOwnerNamePref(typeof storedPrefs.ownerName === 'string' ? storedPrefs.ownerName.trim() : '');
         setOwnerNamePromptDismissed(Boolean(storedPrefs.ownerNamePromptDismissed));
+        setHomeCityPref(restoredLocation?.label || '');
+        setSavedLocationPref(restoredLocation);
+        if (restoredLocation && !storedPrefs.homeCity) {
+          writeJsonStorage(`${PREFS_KEY_PREFIX}${nextUser.id}`, {
+            ...storedPrefs,
+            homeCity: restoredLocation.label,
+            weatherLocation: restoredLocation,
+          });
+        }
         setWeatherCache(storedWeather);
         setHealthHistory(storedHealth);
         setPlantScans(storedScans);
@@ -1770,12 +1830,13 @@ export function useSupabasePlantify() {
         careSnoozes: nextSnoozes,
       });
 
+      const trimmedCustomNote = task.customNote?.trim();
       appendCareLogEntry(activeUser.id, {
         plantId: task.plantId,
         taskId: task.id,
         taskType: task.taskType,
         outcome: 'completed',
-        notes: `${formatTaskTypeLabel(task.taskType)} completed on ${today} · next due ${nextDueDate}`,
+        notes: `${formatTaskTypeLabel(task.taskType)} completed on ${today} · next due ${nextDueDate}${trimmedCustomNote ? ` · ${trimmedCustomNote}` : ''}`,
       });
 
       setLastSyncedAt(new Date().toISOString());
@@ -2397,18 +2458,17 @@ export function useSupabasePlantify() {
 
   const userProfileSummary: UserProfile | null = useMemo(() => {
     if (!user) return null;
-    const storedPrefs = readJsonStorage<{ homeCity?: string }>(`${PREFS_KEY_PREFIX}${user.id}`, {});
 
     return {
       uid: user.id,
       displayName: ownerName,
       language: languagePref,
       theme: themePref,
-      homeCity: storedPrefs.homeCity || '',
+      homeCity: homeCityPref || savedLocationPref?.label || weatherCache?.locationLabel || '',
       timezone: schedule?.timezone,
       onboardingComplete: true,
     };
-  }, [user, ownerName, languagePref, themePref, schedule?.timezone]);
+  }, [user, ownerName, languagePref, themePref, homeCityPref, savedLocationPref?.label, weatherCache?.locationLabel, schedule?.timezone]);
 
   const catalogItems = useMemo(() => {
     const map = new Map<string, PlantCatalogItem>();
@@ -2425,14 +2485,21 @@ export function useSupabasePlantify() {
     async (
       query: string,
       languageOverride?: SupportedLanguage,
+      options?: { preferLiveSearch?: boolean },
     ): Promise<{ item: PlantCatalogItem; cached: boolean; provider?: string }> => {
       const trimmed = query.trim();
       const activeLang = languageOverride || languagePref;
       const lowerKey = trimmed.toLowerCase();
       const scopedKey = `${activeLang}:${lowerKey}`;
+      const preferLiveSearch = Boolean(options?.preferLiveSearch);
 
       const sessionHit = readSearchSessionCache(scopedKey);
-      if (sessionHit) {
+      if (
+        sessionHit &&
+        (!preferLiveSearch ||
+          (sessionHit.item.dataSourceTier === 'grounded_research' &&
+            (sessionHit.item.researchSources?.length ?? 0) > 0))
+      ) {
         return { item: sessionHit.item, cached: true, provider: sessionHit.provider || 'session-cache' };
       }
 
@@ -2440,10 +2507,11 @@ export function useSupabasePlantify() {
       const supabaseMatch = plantRows.find(
         (row) => row.name.toLowerCase().includes(lowerKey) && lowerKey.length >= 2,
       );
+      let supaItemFallback: PlantCatalogItem | null = null;
       if (supabaseMatch) {
         const paren = /^(.+?)\s*\(([^)]+)\)\s*$/.exec(supabaseMatch.name);
         const supaExtras = plantExtrasMap[supabaseMatch.id];
-        const supaItem: PlantCatalogItem = {
+        supaItemFallback = {
           id: `supa-${supabaseMatch.id}`,
           commonName: paren ? paren[1].trim() : supabaseMatch.name,
           scientificName: supaExtras?.scientificName || (paren ? paren[2].trim() : supabaseMatch.name),
@@ -2478,19 +2546,27 @@ export function useSupabasePlantify() {
           sourceBadge: activeLang === 'hi' ? 'Supabase से सहेजा गया डेटा' : 'Saved in Supabase',
           researchSources: supaExtras?.researchSources || [],
         };
-        return { item: supaItem, cached: true, provider: 'supabase-cache' };
+        if (!preferLiveSearch || (supaExtras?.researchSources?.length ?? 0) > 0) {
+          return { item: supaItemFallback, cached: true, provider: 'supabase-cache' };
+        }
       }
 
-      if (activeLang === 'en') {
-        const localMatch = catalogItems.find(
-          (c) =>
-            c.commonName.toLowerCase() === lowerKey ||
-            c.scientificName.toLowerCase() === lowerKey,
-        );
-        if (localMatch) {
-          writeSearchSessionCache(scopedKey, { item: localMatch, provider: 'catalog-cache' });
-          return { item: localMatch, cached: true, provider: 'catalog-cache' };
-        }
+      const localMatch =
+        activeLang === 'en'
+          ? catalogItems.find(
+              (c) =>
+                c.commonName.toLowerCase() === lowerKey ||
+                c.scientificName.toLowerCase() === lowerKey,
+            )
+          : undefined;
+      if (
+        localMatch &&
+        (!preferLiveSearch ||
+          (localMatch.dataSourceTier === 'grounded_research' &&
+            (localMatch.researchSources?.length ?? 0) > 0))
+      ) {
+        writeSearchSessionCache(scopedKey, { item: localMatch, provider: 'catalog-cache' });
+        return { item: localMatch, cached: true, provider: 'catalog-cache' };
       }
 
       setLiveSearchBusy(true);
@@ -2511,8 +2587,12 @@ export function useSupabasePlantify() {
         }>('/api/catalog/search', {
           method: 'POST',
           headers,
-          timeoutMs: 8000,
-          body: JSON.stringify({ query: trimmed, language: activeLang }),
+          timeoutMs: 18_000,
+          body: JSON.stringify({
+            query: trimmed,
+            language: activeLang,
+            ...(preferLiveSearch ? { preferLiveSearch: true } : {}),
+          }),
         });
 
         if (!data.item) {
@@ -2534,6 +2614,12 @@ export function useSupabasePlantify() {
         }
         return { item: enrichedItem, cached: Boolean(data.cached), provider: data.provider };
       } catch (err) {
+        if (supaItemFallback) {
+          return { item: supaItemFallback, cached: true, provider: 'supabase-cache' };
+        }
+        if (localMatch) {
+          return { item: localMatch, cached: true, provider: 'catalog-cache' };
+        }
         const message = err instanceof Error ? err.message : 'Live search unavailable.';
         const fallbackItem: PlantCatalogItem = {
           id: `est-${Date.now()}`,
@@ -2925,19 +3011,44 @@ export function useSupabasePlantify() {
   const refreshWeather = useCallback(
     async (opts?: { lat?: number; lon?: number; city?: string; forceRefresh?: boolean }) => {
       if (!user) return null;
+      const trimmedCity = opts?.city?.trim() || '';
+      const hasCoords = typeof opts?.lat === 'number' && typeof opts?.lon === 'number';
+      if (trimmedCity && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const offlineLocation: SavedWeatherLocation = {
+          label: trimmedCity,
+          source: 'city',
+          updatedAt: new Date().toISOString(),
+        };
+        setHomeCityPref(trimmedCity);
+        setSavedLocationPref(offlineLocation);
+        const prevPrefs = readJsonStorage<Record<string, unknown>>(`${PREFS_KEY_PREFIX}${user.id}`, {});
+        writeJsonStorage(`${PREFS_KEY_PREFIX}${user.id}`, {
+          ...prevPrefs,
+          homeCity: trimmedCity,
+          weatherLocation: offlineLocation,
+        });
+        setWeatherError(null);
+        return null;
+      }
+
       setWeatherBusy(true);
       setWeatherError(null);
       try {
         const headers = await getSupabaseAuthHeaders();
         const qs = new URLSearchParams();
-        if (typeof opts?.lat === 'number' && typeof opts?.lon === 'number') {
-          qs.set('lat', String(opts.lat));
-          qs.set('lon', String(opts.lon));
-        } else if (opts?.city?.trim()) {
-          qs.set('city', opts.city.trim());
+        if (hasCoords) {
+          qs.set('lat', String(opts!.lat));
+          qs.set('lon', String(opts!.lon));
+        } else if (trimmedCity) {
+          qs.set('city', trimmedCity);
         } else if (weatherCache) {
           qs.set('lat', String(weatherCache.latitude));
           qs.set('lon', String(weatherCache.longitude));
+        } else if (typeof savedLocationPref?.lat === 'number' && typeof savedLocationPref?.lon === 'number') {
+          qs.set('lat', String(savedLocationPref.lat));
+          qs.set('lon', String(savedLocationPref.lon));
+        } else if (savedLocationPref?.label || homeCityPref) {
+          qs.set('city', savedLocationPref?.label || homeCityPref);
         } else {
           setWeatherBusy(false);
           return null;
@@ -2954,8 +3065,32 @@ export function useSupabasePlantify() {
         if (!resolvedWeather) {
           throw new Error('Weather lookup returned empty data.');
         }
+        const resolvedLabel = (
+          resolvedWeather.locationLabel ||
+          trimmedCity ||
+          homeCityPref ||
+          savedLocationPref?.label ||
+          ''
+        ).trim();
+        const nextSavedLocation: SavedWeatherLocation = {
+          label: resolvedLabel,
+          lat: resolvedWeather.latitude,
+          lon: resolvedWeather.longitude,
+          source: hasCoords ? 'gps' : trimmedCity ? 'city' : savedLocationPref?.source || 'city',
+          updatedAt: new Date().toISOString(),
+        };
         setWeatherCache(resolvedWeather);
         writeJsonStorage(`${WEATHER_KEY_PREFIX}${user.id}`, resolvedWeather);
+        if (resolvedLabel) {
+          setHomeCityPref(resolvedLabel);
+          setSavedLocationPref(nextSavedLocation);
+          const prevPrefs = readJsonStorage<Record<string, unknown>>(`${PREFS_KEY_PREFIX}${user.id}`, {});
+          writeJsonStorage(`${PREFS_KEY_PREFIX}${user.id}`, {
+            ...prevPrefs,
+            homeCity: resolvedLabel,
+            weatherLocation: nextSavedLocation,
+          });
+        }
         return resolvedWeather;
       } catch (err) {
         setWeatherError(err instanceof Error ? err.message : 'Unable to fetch Open-Meteo forecast.');
@@ -2964,8 +3099,25 @@ export function useSupabasePlantify() {
         setWeatherBusy(false);
       }
     },
-    [user, weatherCache],
+    [homeCityPref, savedLocationPref, user, weatherCache],
   );
+
+  useEffect(() => {
+    if (!user || betaInviteRequired) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const hasSavedLocation = Boolean(
+      savedLocationPref?.label ||
+        (typeof savedLocationPref?.lat === 'number' && typeof savedLocationPref?.lon === 'number') ||
+        homeCityPref,
+    );
+    if (!hasSavedLocation) return;
+    const isStaleOrMissing = !weatherCache || weatherCache.expiresAt < new Date().toISOString();
+    if (!isStaleOrMissing) return;
+    const attemptKey = `${user.id}:${savedLocationPref?.label || homeCityPref}:${savedLocationPref?.lat ?? ''}`;
+    if (autoWeatherAttemptedRef.current === attemptKey) return;
+    autoWeatherAttemptedRef.current = attemptKey;
+    void refreshWeather();
+  }, [betaInviteRequired, homeCityPref, refreshWeather, savedLocationPref, user, weatherCache]);
 
   const saveLanguage = useCallback(
     async (lang: SupportedLanguage) => {

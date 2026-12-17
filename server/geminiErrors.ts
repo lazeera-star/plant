@@ -283,7 +283,12 @@ export function extractCheckedResponseText(response: unknown, stepLabel = 'Gemin
   const resp = response as {
     text?: string;
     promptFeedback?: { blockReason?: string };
-    candidates?: Array<{ finishReason?: string }>;
+    candidates?: Array<{
+      finishReason?: string;
+      content?: {
+        parts?: Array<{ text?: string; thought?: boolean }>;
+      };
+    }>;
   };
 
   const blockReason = resp?.promptFeedback?.blockReason;
@@ -309,7 +314,16 @@ export function extractCheckedResponseText(response: unknown, stepLabel = 'Gemin
     );
   }
 
-  const text = typeof resp?.text === 'string' ? resp.text.trim() : '';
+  const directText = typeof resp?.text === 'string' ? resp.text.trim() : '';
+  const partsText = Array.isArray(resp?.candidates?.[0]?.content?.parts)
+    ? resp.candidates![0].content!.parts!
+        .filter((p) => p && !p.thought && typeof p.text === 'string')
+        .map((p) => p.text!)
+        .join('')
+        .trim()
+    : '';
+  const text = directText || partsText;
+
   if (!text) {
     throw new GeminiServiceError(
       502,

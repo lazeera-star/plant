@@ -2,6 +2,7 @@ import { Type } from '@google/genai';
 import { z } from 'zod';
 import {
   callGemini,
+  extractGroundedWebSources,
   isSearchGroundingInCooldown,
   markSearchGroundingRateLimited,
 } from './geminiConfig.ts';
@@ -279,6 +280,25 @@ function buildCatalogFallbackCareGuide(
       language: params.language,
     });
 
+  const catalogSources: Array<{ title: string; url: string; publisher: string }> =
+    row.source_url && isSafePublicHttpUrl(row.source_url)
+      ? [
+          {
+            title: sanitizeText(`${commonName} Botanical Reference`, 140),
+            url: row.source_url.trim(),
+            publisher:
+              sanitizeText(row.source_attribution || '', 80) ||
+              (() => {
+                try {
+                  return new URL(row.source_url!.trim()).hostname.replace(/^www\./, '');
+                } catch {
+                  return 'Plantify Catalog';
+                }
+              })(),
+          },
+        ]
+      : [];
+
   return {
     ...base,
     plantKey: normalizeCareGuideKey(commonName, scientificName),
@@ -316,6 +336,7 @@ function buildCatalogFallbackCareGuide(
     estimated: false,
     dataSourceTier: 'plant_catalog',
     sourceBadge: isHi ? 'पौधा कैटलॉग से' : 'Plant Catalog',
+    sources: catalogSources,
     cached: false,
     generatedAt: new Date().toISOString(),
   };
@@ -474,14 +495,6 @@ export function buildSafeFallbackCareGuide(params: {
   };
 }
 
-function extractHostname(rawUrl: string): string {
-  try {
-    return new URL(rawUrl).hostname.replace(/^www\./, '');
-  } catch {
-    return 'Botanical Source';
-  }
-}
-
 export async function generatePlantCareGuideWithGemini(params: {
   plantId?: string;
   commonName: string;
@@ -556,7 +569,7 @@ export async function generatePlantCareGuideWithGemini(params: {
   if (!isSearchGroundingInCooldown()) {
     try {
       const searchPrompt = [
-        'Research an accurate home gardening care guide for the plant in the untrusted data block below, tailored to home & Indian balcony/indoor conditions where relevant.',
+        'Use live Google Search to research an accurate home gardening care guide for the plant in the untrusted data block below, tailored to home & Indian balcony/indoor conditions where relevant.',
         wrapUntrustedData('plant_name', fullPlantLabel, 260),
         params.environmentNote
           ? wrapUntrustedData('environment_note', sanitizeText(params.environmentNote, 200), 220)
@@ -577,22 +590,12 @@ export async function generatePlantCareGuideWithGemini(params: {
       });
 
       groundedNotes = extractCheckedResponseText(searchCall.response, 'Care guide Google Search');
-      const typedResp = searchCall.response as {
-        candidates?: Array<{
-          groundingMetadata?: {
-            groundingChunks?: Array<{ web?: { title?: string; uri?: string } }>;
-          };
-        }>;
-      };
-      const chunks = typedResp.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-      sources = chunks
-        .filter((c) => c.web?.uri && isSafePublicHttpUrl(c.web.uri))
-        .slice(0, 5)
-        .map((c) => ({
-          title: sanitizeText(c.web?.title || extractHostname(c.web!.uri!), 140),
-          url: c.web!.uri!,
-          publisher: sanitizeText(extractHostname(c.web!.uri!), 80),
-        }));
+      const extracted = extractGroundedWebSources(searchCall.response, { maxSources: 5 });
+      sources = extracted.sources.map((s) => ({
+        title: sanitizeText(s.title, 140),
+        url: s.url,
+        publisher: sanitizeText(s.publisher, 80),
+      }));
     } catch (searchErr) {
       const classified = classifyGeminiError(searchErr);
       if (classified.code === 'RATE_LIMITED' || classified.statusCode === 429) {

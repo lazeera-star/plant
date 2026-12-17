@@ -1,22 +1,18 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
-  Award,
   Calendar,
   CalendarCheck2,
   Camera,
   CloudRain,
-  Flame,
   Globe,
   Leaf,
   LogOut,
   MessageCircle,
-  Mic,
+  Moon,
   Settings,
   Sprout,
-  SunMoon,
+  Sun,
   ThermometerSun,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AuthGate } from './components/AuthGate';
@@ -47,7 +43,6 @@ import {
   play,
   playSequence,
   setSoundQuietHoursSchedule,
-  useSoundPreferences,
 } from './lib/sound';
 import { isSupabaseConfigured, requireSupabaseClient } from './lib/supabase';
 import { formatTime12h } from './lib/timeFormat';
@@ -84,8 +79,10 @@ const PlantProfileView = lazy(() =>
 const SettingsSecurityView = lazy(() =>
   import('./components/SettingsSecurityView').then((m) => ({ default: m.SettingsSecurityView })),
 );
-const VoiceAssistantModal = lazy(() =>
-  import('./components/VoiceAssistantModal').then((m) => ({ default: m.VoiceAssistantModal })),
+const BotanicalAmbientBackground = lazy(() =>
+  import('./components/BotanicalAmbientBackground').then((m) => ({
+    default: m.BotanicalAmbientBackground,
+  })),
 );
 
 function TabLoadingFallback({ language }: { language: SupportedLanguage }) {
@@ -155,19 +152,23 @@ export default function App() {
     plantScans: data.plantScans,
     healthHistory: data.healthHistory,
   });
-  const soundPrefs = useSoundPreferences();
-
   const [activeView, setActiveView] = useState<NavView>('dashboard');
   const [selectedPlantId, setSelectedPlantId] = useState<string | null>(null);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [language, setLanguage] = useState<SupportedLanguage>(getInitialLanguage);
   const [theme, setTheme] = useState<ThemePreference>(getInitialTheme);
   const [plannerBanner, setPlannerBanner] = useState<string | null>(null);
-  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
   const [helperDrawerOpen, setHelperDrawerOpen] = useState(false);
   const [progressSheetOpen, setProgressSheetOpen] = useState(false);
   const [levelUpModalLevel, setLevelUpModalLevel] = useState<number | null>(null);
   const [victoryConfettiActive, setVictoryConfettiActive] = useState(false);
+
+  const isDarkActive =
+    theme === 'dark' ||
+    (theme === 'system' &&
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches);
 
   const [recentCoinBurst, setRecentCoinBurst] = useState<{
     id: number;
@@ -1160,9 +1161,13 @@ export default function App() {
   const headerWeatherAlert = evaluateHeaderWeatherAlerts(data.weatherCache, language);
 
   return (
-    <div className="min-h-[100dvh] bg-[#F7F3E8] dark:bg-[#111714] text-[#1D2923] dark:text-[#F3EFE6] flex">
+    <div className="relative min-h-[100dvh] bg-[#F7F3E8] dark:bg-[#111714] text-[#1D2923] dark:text-[#F3EFE6] flex">
+      <Suspense fallback={null}>
+        <BotanicalAmbientBackground theme={isDarkActive ? 'dark' : 'light'} />
+      </Suspense>
+
       {/* Deep Forest Green Sidebar (#123524) — 4 Core Tabs */}
-      <aside className="hidden lg:flex w-64 shrink-0 flex-col justify-between bg-[#123524] text-[#F7F3E8] p-5 sticky top-0 h-[100dvh] border-e border-[#0D281B]">
+      <aside className="relative z-20 hidden lg:flex w-64 shrink-0 flex-col justify-between bg-[#123524] text-[#F7F3E8] p-5 sticky top-0 h-[100dvh] border-e border-[#0D281B]">
         <div className="space-y-6">
           <button
             type="button"
@@ -1260,13 +1265,13 @@ export default function App() {
       </aside>
 
       {/* Main Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 min-h-[56px] lg:h-14 pt-safe px-safe border-b border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/95 dark:bg-[#111714]/95 backdrop-blur-sm px-3 sm:px-5 lg:px-8 py-2 sm:py-1.5 lg:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-2 sm:gap-3">
+      <div className="relative z-10 flex-1 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 min-h-[56px] lg:h-14 pt-safe px-safe border-b border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8]/96 dark:bg-[#111714]/96 px-3 sm:px-5 lg:px-8 py-2 lg:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2.5 gap-y-2 sm:gap-3">
           {/* Compact Mobile Header: Brand + Live 12h Time + Greeting */}
           <button
             type="button"
             onClick={() => handleNavigate('dashboard')}
-            className="flex items-center gap-2.5 sm:gap-3 min-w-[160px] flex-1 sm:flex-initial lg:hidden text-left min-h-[44px] py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl"
+            className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 basis-[175px] sm:basis-auto sm:flex-initial lg:hidden text-left min-h-[44px] py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl"
           >
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#123524] flex items-center justify-center text-[#F7F3E8] shrink-0">
               <Leaf className="w-4 h-4" />
@@ -1305,49 +1310,7 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 ml-auto">
-            {/* Level Chip with XP Bar + Streak Flame (opens Progress Sheet) */}
-            <button
-              type="button"
-              data-testid="header-level-chip"
-              onClick={() => setProgressSheetOpen(true)}
-              aria-label={
-                language === 'hi'
-                  ? `लेवल ${game.levelInfo.level} ${game.levelInfo.titleHi} · ${game.levelInfo.totalXp} XP · ${game.streak.currentStreak} दिन स्ट्रिक`
-                  : `Level ${game.levelInfo.level} ${game.levelInfo.titleEn} · ${game.levelInfo.totalXp} XP · ${game.streak.currentStreak} day streak`
-              }
-              className="inline-flex items-center gap-2 rounded-xl border border-[#CBD5BC] dark:border-[#2E4438] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 min-h-[44px] sm:min-h-[40px] hover:bg-[#E4EAD9]/70 dark:hover:bg-[#223028] transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
-            >
-              <span className="w-6 h-6 rounded-lg bg-[#123524] text-[#F9E8B2] flex items-center justify-center shrink-0">
-                <Award className="w-3.5 h-3.5" aria-hidden="true" />
-              </span>
-              <span className="flex flex-col items-start min-w-0 leading-none">
-                <span className="text-[10px] sm:text-[11px] font-bold text-[#123524] dark:text-[#F3EFE6] whitespace-nowrap font-mono-tabular">
-                  {language === 'hi' ? `Lv.${game.levelInfo.level}` : `Lv.${game.levelInfo.level}`}
-                  <span className="hidden md:inline font-sans font-semibold">
-                    {' '}
-                    · {language === 'hi' ? game.levelInfo.titleHi : game.levelInfo.titleEn}
-                  </span>
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="mt-1 h-1.5 w-10 sm:w-14 rounded-full bg-[#E4EAD9] dark:bg-[#25362D] overflow-hidden"
-                >
-                  <span
-                    className="block h-full rounded-full bg-[#123524] dark:bg-[#98C3A4] transition-[width] duration-300"
-                    style={{ width: `${game.levelInfo.progressPct}%` }}
-                  />
-                </span>
-              </span>
-              <span
-                data-testid="header-streak-flame"
-                className="inline-flex items-center gap-0.5 rounded-lg bg-[#FDF2EE] dark:bg-[#2F1E18] px-1.5 py-0.5 text-[10px] font-mono-tabular font-bold text-[#9A3412] dark:text-[#F8B49A] shrink-0"
-              >
-                <Flame className="w-3 h-3 shrink-0" aria-hidden="true" />
-                <span>{game.streak.currentStreak}</span>
-              </span>
-            </button>
-
+          <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-1.5 min-[375px]:gap-2 sm:gap-2.5 min-w-0 max-w-full ml-auto">
             {headerWeatherAlert.active && (
               <button
                 type="button"
@@ -1377,81 +1340,38 @@ export default function App() {
               <PWAInstallButton compact />
             </div>
 
-            {/* Voice Assistant ("Explain This to Me") Quick Trigger */}
+            {/* Dark / Light Mode Toggle placed directly next to Language Switcher */}
             <button
               type="button"
-              onClick={() => setVoiceModalOpen(true)}
-              aria-label={t('voice.buttonLabel')}
-              className="hidden md:inline-flex items-center gap-1.5 rounded-xl bg-[#E4EAD9] dark:bg-[#223028] border border-[#123524]/20 dark:border-[#9BB39E]/25 px-2.5 py-1.5 text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#d8e2c9] min-h-[40px]"
-            >
-              <Mic className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">{t('voice.buttonLabel')}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                void handleThemeChange(theme === 'dark' ? 'light' : theme === 'light' ? 'system' : 'dark')
-              }
-              aria-label={t('settings.theme')}
-              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-1.5 text-xs font-medium min-h-[40px]"
-            >
-              <SunMoon className="w-4 h-4" />
-              <span className="hidden md:inline">{t(`settings.themes.${theme}`)}</span>
-            </button>
-
-            {/* Header Sound Mute / Unmute Toggle (synced with Settings & localStorage) */}
-            <button
-              type="button"
-              data-testid="header-sound-mute-toggle"
-              data-sound="none"
-              aria-pressed={soundPrefs.muted}
+              data-testid="dashboard-theme-toggle"
+              aria-pressed={isDarkActive}
               aria-label={
-                soundPrefs.muted
+                isDarkActive
                   ? language === 'hi'
-                    ? 'आवाज़ चालू करें'
-                    : 'Unmute sounds'
+                    ? 'लाइट मोड चुनें'
+                    : 'Switch to Light mode'
                   : language === 'hi'
-                  ? 'आवाज़ बंद करें'
-                  : 'Mute sounds'
+                  ? 'डार्क मोड चुनें'
+                  : 'Switch to Dark mode'
               }
-              title={
-                soundPrefs.muted
-                  ? language === 'hi'
-                    ? 'आवाज़ बंद है — चालू करने के लिए टैप करें'
-                    : 'Sounds muted — tap to unmute'
-                  : soundPrefs.isQuietHoursNow
-                  ? language === 'hi'
-                    ? 'शांत समय सक्रिय — आवाज़ स्वतः बंद'
-                    : 'Quiet hours active — sounds auto-muted'
-                  : language === 'hi'
-                  ? 'आवाज़ बंद करें'
-                  : 'Mute sounds'
-              }
-              onClick={() => {
-                const nextMuted = soundPrefs.toggleMuted();
-                if (!nextMuted) {
-                  play('tap');
-                }
-              }}
-              className={`inline-flex items-center justify-center rounded-xl border min-h-[44px] min-w-[44px] sm:min-h-[40px] sm:min-w-[40px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
-                soundPrefs.muted
-                  ? 'border-[#DED7C6] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#161E19] text-[#526057] dark:text-[#9BB39E]'
-                  : 'border-[#CBD5BC] dark:border-[#2E4438] bg-[#E4EAD9]/75 dark:bg-[#1E2E25] text-[#123524] dark:text-[#D9E5DC]'
-              }`}
+              onClick={() => void handleThemeChange(isDarkActive ? 'light' : 'dark')}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#CBD5BC] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 min-[375px]:px-3 py-1.5 text-[11px] sm:text-xs font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#E4EAD9]/60 dark:hover:bg-[#223028] min-h-[44px] lg:min-h-[40px] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524]"
             >
-              {soundPrefs.muted ? (
-                <VolumeX className="w-4 h-4" aria-hidden="true" />
+              {isDarkActive ? (
+                <Sun className="w-4 h-4 shrink-0" aria-hidden="true" />
               ) : (
-                <Volume2 className="w-4 h-4" aria-hidden="true" />
+                <Moon className="w-4 h-4 shrink-0" aria-hidden="true" />
               )}
+              <span className="hidden min-[360px]:inline">
+                {isDarkActive ? (language === 'hi' ? 'लाइट' : 'Light') : language === 'hi' ? 'डार्क' : 'Dark'}
+              </span>
             </button>
 
             {/* Explicit 2-Language Header Toggle (EN / हिन्दी) */}
             <div
               role="group"
               aria-label={t('settings.language')}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-1 min-h-[44px] sm:min-h-[40px]"
+              className="inline-flex items-center gap-0.5 sm:gap-1 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-0.5 sm:p-1 min-h-[44px] lg:min-h-[40px] shrink-0"
             >
               {SUPPORTED_LANGUAGES.map((l) => {
                 const active = language === l.code;
@@ -1460,7 +1380,7 @@ export default function App() {
                     key={l.code}
                     type="button"
                     onClick={() => void handleLanguageChange(l.code)}
-                    className={`rounded-lg px-2.5 py-1.5 sm:py-1 text-[11px] sm:text-xs font-semibold transition-colors min-h-[36px] sm:min-h-[32px] whitespace-nowrap ${
+                    className={`rounded-lg px-2 min-[375px]:px-2.5 py-1.5 lg:py-1 text-[11px] sm:text-xs font-semibold transition-colors min-h-[38px] lg:min-h-[32px] whitespace-nowrap ${
                       active
                         ? 'bg-[#123524] text-[#F7F3E8]'
                         : 'text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] dark:hover:text-[#F3EFE6]'
@@ -1474,7 +1394,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 px-safe py-4 sm:py-5 lg:py-8 bottom-nav-spacer lg:pb-10 space-y-5 sm:space-y-6">
+        <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 px-safe py-3 sm:py-5 lg:py-8 bottom-nav-spacer lg:pb-10 space-y-3.5 sm:space-y-6">
           {data.error && activeView !== 'dashboard' && (
             <div
               role="alert"
@@ -1506,6 +1426,10 @@ export default function App() {
                   profile={selectedCareProfile}
                   tasks={data.tasks}
                   healthEntries={data.healthHistory}
+                  careLogs={data.careLogs}
+                  plantScans={data.plantScans}
+                  weatherCache={data.weatherCache}
+                  todayStr={data.todayYYYYMMDD}
                   language={language}
                   onBack={() => setSelectedPlantId(null)}
                   onUpdateProfile={async (plantId, plantPatch, profilePatch) => {
@@ -1545,6 +1469,7 @@ export default function App() {
                     careProfiles={data.careProfiles}
                     careLogs={data.careLogs}
                     healthHistory={data.healthHistory}
+                    plantScans={data.plantScans}
                     tasks={data.tasks}
                     schedule={data.schedule}
                     todayStr={data.todayYYYYMMDD}
@@ -1554,6 +1479,7 @@ export default function App() {
                     completedAlbums={game.completedAlbums}
                     coins={game.coins}
                     streak={game.streak}
+                    levelInfo={game.levelInfo}
                     speciesStamps={game.speciesStamps}
                     badges={game.badges}
                     weeklyRecap={game.weeklyRecap}
@@ -1564,13 +1490,14 @@ export default function App() {
                     weatherAdjustments={data.weatherAdjustments}
                     homeCity={data.profile?.homeCity || ''}
                     catalogCount={data.catalogItems.length}
+                    theme={theme}
                     dataError={data.error}
                     onRetryLoad={data.refreshPlants}
                     onRefreshWeather={data.refreshWeather}
                     onChangeLanguage={(lang) => void handleLanguageChange(lang)}
+                    onChangeTheme={(nextTheme) => void handleThemeChange(nextTheme)}
                     onSaveOwnerName={data.saveOwnerName}
                     onDismissOwnerNamePrompt={data.dismissOwnerNamePrompt}
-                    onOpenVoiceHelper={() => setVoiceModalOpen(true)}
                     onOpenPlantHelperDrawer={() => setHelperDrawerOpen(true)}
                     onOpenProgressSheet={() => setProgressSheetOpen(true)}
                     onCachePlantImage={(plantId, url, meta) => void data.cachePlantImageUrl(plantId, url, meta)}
@@ -1602,6 +1529,8 @@ export default function App() {
                     tasks={data.tasks}
                     careLogs={data.careLogs}
                     healthHistory={data.healthHistory}
+                    plantScans={data.plantScans}
+                    weatherCache={data.weatherCache}
                     todayStr={data.todayYYYYMMDD}
                     stampFrame={game.equippedFrame}
                     catalogOpen={catalogOpen}
@@ -1764,6 +1693,10 @@ export default function App() {
                       schedule={data.schedule}
                       tasks={data.tasks}
                       vacationMode={game.streak.vacationMode}
+                      weatherCache={data.weatherCache}
+                      weatherBusy={data.weatherBusy}
+                      weatherError={data.weatherError}
+                      onRefreshWeather={data.refreshWeather}
                       onSaveOwnerName={data.saveOwnerName}
                       onChangeLanguage={handleLanguageChange}
                       onChangeTheme={handleThemeChange}
@@ -1787,7 +1720,7 @@ export default function App() {
       <nav
         aria-label="Mobile Navigation"
         data-testid="mobile-bottom-nav"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 pb-safe px-safe border-t border-[#DED7C6] dark:border-[#2A3830] bg-white/95 dark:bg-[#1A231E]/95 backdrop-blur-md grid grid-cols-4 items-center px-1.5"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 pb-safe px-safe border-t border-[#DED7C6] dark:border-[#2A3830] bg-white/96 dark:bg-[#1A231E]/96 grid grid-cols-4 items-stretch gap-1 px-2 py-1"
       >
         {primaryNavItems.map((item) => {
           const Icon = item.icon;
@@ -1802,11 +1735,11 @@ export default function App() {
                 setHelperDrawerOpen(false);
                 handleNavigate(item.id);
               }}
-              className={`relative flex flex-col items-center justify-center min-h-[54px] gap-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl transition-colors ${
+              className={`relative flex flex-col items-center justify-center min-h-[52px] min-w-0 px-1 py-1.5 gap-1 text-[11px] leading-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl transition-colors ${
                 isScan
                   ? isActive
-                    ? 'bg-[#123524] text-[#F7F3E8] font-semibold my-1 mx-1 shadow-xs'
-                    : 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#D9E5DC] font-semibold my-1 mx-1'
+                    ? 'bg-[#123524] text-[#F7F3E8] font-semibold shadow-xs'
+                    : 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#D9E5DC] font-semibold'
                   : isActive
                   ? 'text-[#123524] dark:text-[#A9CBB2] font-semibold'
                   : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -1824,21 +1757,6 @@ export default function App() {
           );
         })}
       </nav>
-
-      {voiceModalOpen && (
-        <Suspense fallback={null}>
-          <VoiceAssistantModal
-            open={voiceModalOpen}
-            onClose={() => setVoiceModalOpen(false)}
-            language={language}
-            plants={data.plants}
-            careProfiles={data.careProfiles}
-            tasks={data.tasks}
-            healthHistory={data.healthHistory}
-            plantScans={data.plantScans}
-          />
-        </Suspense>
-      )}
 
       {helperDrawerOpen && (
         <Suspense fallback={null}>

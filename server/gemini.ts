@@ -2,6 +2,7 @@ import { Type } from '@google/genai';
 import { z } from 'zod';
 import {
   callGemini,
+  extractGroundedWebSources,
   isSearchGroundingInCooldown,
   markSearchGroundingRateLimited,
 } from './geminiConfig.ts';
@@ -194,13 +195,14 @@ export async function researchPlantWithGemini(params: {
 
   // Step 3b: googleSearch ONLY, plain text, no JSON mode (gracefully falls back to general knowledge on 429/503)
   let researchText = '';
-  let sources: Array<{ title: string; url: string; publisher: string }> = [];
+  let sources: Array<{ title: string; url: string; publisher: string; snippet?: string }> = [];
   if (!isSearchGroundingInCooldown()) {
     try {
       const searchResult = await researchPlantPlainTextWithSearch({
         plantQuery: fullQuery,
         language: langKey,
         environmentNote: envDesc,
+        referenceUrls: params.referenceUrls,
       });
       researchText = searchResult.researchText;
       sources = searchResult.sources;
@@ -291,7 +293,7 @@ export async function researchPlantWithGemini(params: {
       url: s.url,
       publisher: s.publisher,
       retrievedAt,
-      extractedSummary: `Verified reference retrieved for ${safeQuery}`,
+      extractedSummary: s.snippet || `Verified reference retrieved for ${safeQuery}`,
       confidence: (category === 'university_extension' || category === 'botanical_garden' ? 'high' : 'medium') as
         | 'high'
         | 'medium'
@@ -522,31 +524,12 @@ export async function askPlantAssistant(params: {
   }
 
   const text = extractCheckedResponseText(call.response, 'Plant assistant');
-  const typed = call.response as {
-    candidates?: Array<{
-      groundingMetadata?: {
-        groundingChunks?: Array<{ web?: { title?: string; uri?: string } }>;
-      };
-    }>;
-  };
-
-  const sources = (typed.candidates?.[0]?.groundingMetadata?.groundingChunks || [])
-    .filter((c) => c.web?.uri && isSafePublicHttpUrl(c.web.uri))
-    .slice(0, 5)
-    .map((c) => {
-      const uri = c.web!.uri!;
-      let publisher = 'Botanical Source';
-      try {
-        publisher = new URL(uri).hostname.replace(/^www\./, '');
-      } catch {
-        // ignore invalid hostname
-      }
-      return {
-        title: sanitizeText(c.web?.title || publisher, 140),
-        url: uri,
-        publisher: sanitizeText(publisher, 80),
-      };
-    });
+  const { sources: groundedSources } = extractGroundedWebSources(call.response, { maxSources: 5 });
+  const sources = groundedSources.map((s) => ({
+    title: sanitizeText(s.title, 140),
+    url: s.url,
+    publisher: sanitizeText(s.publisher, 80),
+  }));
 
   const validatedOutput = ASSISTANT_OUTPUT_ZOD.parse({
     reply: stripMarkdownForSpeech(sanitizeText(text, 4000)),
@@ -675,32 +658,12 @@ export async function explainSimplyWithGemini(params: {
   }
 
   const text = extractCheckedResponseText(call.response, 'Explain Simply');
-  const typed = call.response as {
-    candidates?: Array<{
-      groundingMetadata?: {
-        groundingChunks?: Array<{ web?: { title?: string; uri?: string } }>;
-      };
-    }>;
-  };
-
-  const chunks = typed.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-  const sources = chunks
-    .filter((c) => c.web?.uri && isSafePublicHttpUrl(c.web.uri))
-    .slice(0, 4)
-    .map((c) => {
-      const uri = c.web!.uri!;
-      let publisher = 'Botanical Source';
-      try {
-        publisher = new URL(uri).hostname.replace(/^www\./, '');
-      } catch {
-        // ignore
-      }
-      return {
-        title: sanitizeText(c.web?.title || publisher, 140),
-        url: uri,
-        publisher: sanitizeText(publisher, 80),
-      };
-    });
+  const { sources: groundedSources } = extractGroundedWebSources(call.response, { maxSources: 4 });
+  const sources = groundedSources.map((s) => ({
+    title: sanitizeText(s.title, 140),
+    url: s.url,
+    publisher: sanitizeText(s.publisher, 80),
+  }));
 
   const validated = EXPLAIN_OUTPUT_ZOD.parse({
     explanation: stripMarkdownForSpeech(sanitizeText(text, 2000)) || safeTopic,

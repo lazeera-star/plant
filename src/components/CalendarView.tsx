@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getDisplayCommonName } from '../lib/botanicalPlainLanguage';
+import { SelectableListMenu, type SelectableListOption } from './SelectableListMenu';
 import {
   buildMonthGridDates,
   buildUpNextGroups,
@@ -470,7 +471,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               <div
                 key={task.id}
                 data-testid={`calendar-task-row-${task.id}`}
-                className={`rounded-xl border p-2.5 space-y-2 ${
+                className={`rounded-xl border p-3 sm:p-2.5 space-y-2.5 sm:space-y-2 ${
                   isCompleted
                     ? 'border-[#1F4E3D]/20 bg-white/65 dark:bg-[#16221B]/75'
                     : 'border-[#E4DDD0]/90 dark:border-[#2A3830] bg-white dark:bg-[#1A231E]'
@@ -521,7 +522,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
                 {!isCompleted && !isSkipped && (
                   <div className="space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-2 gap-2.5 sm:gap-2">
                       <button
                         type="button"
                         data-sound="none"
@@ -600,19 +601,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           {/* Month / Week toggle */}
           <div
             role="group"
             aria-label={isHi ? 'कैलेंडर दृश्य' : 'Calendar view'}
-            className="inline-flex rounded-xl bg-[#F3EFE6] dark:bg-[#1A231E] border border-[#E4DDD0] dark:border-[#2A3830] p-1"
+            className="inline-flex gap-1 rounded-xl bg-[#F3EFE6] dark:bg-[#1A231E] border border-[#E4DDD0] dark:border-[#2A3830] p-1"
           >
             {(['monthly', 'weekly'] as const).map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => setMode(m)}
-                className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors min-h-[48px] ${
+                className={`rounded-lg px-3 min-[375px]:px-3.5 py-2 text-xs font-semibold transition-colors min-h-[48px] whitespace-nowrap ${
                   mode === m
                     ? 'bg-white dark:bg-[#223028] text-[#1D2923] dark:text-[#F3EFE6] shadow-xs'
                     : 'text-[#526057] dark:text-[#B9C5BD]'
@@ -643,7 +644,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(320px,0.85fr)] lg:items-start gap-4 lg:gap-5"
       >
         {/* LEFT COLUMN (1st on phone): Month/Week Grid + Filters + Legend */}
-        <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-2.5 sm:p-4 space-y-3">
+        <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-2.5 sm:p-4 space-y-3.5 sm:space-y-3">
           {/* Month/Year Navigation + Today + Plant Filter */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-1 sm:gap-1.5 min-w-0">
@@ -671,7 +672,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 max-w-full">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleJumpToday}
@@ -679,71 +680,53 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               >
                 {isHi ? 'आज' : 'Today'}
               </button>
-
-              <div className="relative inline-flex items-center max-w-full">
-                <Filter className="w-3.5 h-3.5 text-[#526057] dark:text-[#9BB39E] absolute left-3 pointer-events-none" />
-                <select
-                  aria-label={isHi ? 'पौधे के अनुसार फ़िल्टर करें' : 'Filter by plant'}
-                  value={plantFilterId}
-                  onChange={(e) => setPlantFilterId(e.target.value)}
-                  className="rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] pl-8 pr-3 py-2 text-xs font-medium text-[#1D2923] dark:text-[#F3EFE6] min-h-[48px] max-w-full sm:max-w-[180px]"
-                >
-                  <option value="all">{isHi ? 'सभी पौधे' : 'All plants'}</option>
-                  {plantOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
             </div>
           </div>
 
-          {/* Care Type Filter Bar */}
-          <div
-            data-testid="calendar-type-filters"
-            role="group"
-            aria-label={isHi ? 'देखभाल प्रकार फ़िल्टर' : 'Filter by care type'}
-            className="flex flex-nowrap sm:flex-wrap items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
-          >
-            <button
-              type="button"
-              aria-pressed={typeFilter === 'all'}
-              onClick={() => setTypeFilter('all')}
-              className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors min-h-[48px] ${
-                typeFilter === 'all'
-                  ? 'border-[#123524] bg-[#123524] text-[#F7F3E8] dark:border-[#A9CBB2] dark:bg-[#A9CBB2] dark:text-[#111714]'
-                  : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#2B4334] dark:text-[#C5D5CA]'
-              }`}
-            >
-              <span>{isHi ? 'सभी' : 'All types'}</span>
-            </button>
+          {/* Plant & Care-Type Selectable List Filters */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <SelectableListMenu<string>
+              testId="calendar-plant-filter"
+              ariaLabel={isHi ? 'पौधे के अनुसार फ़िल्टर करें' : 'Filter by plant'}
+              leadingIcon={<Filter className="w-3.5 h-3.5" />}
+              value={plantFilterId}
+              onChange={setPlantFilterId}
+              options={[
+                {
+                  value: 'all',
+                  label: isHi ? 'सभी पौधे' : 'All plants',
+                  count: plantOptions.length,
+                },
+                ...plantOptions.map((opt) => ({
+                  value: opt.id,
+                  label: opt.label,
+                })),
+              ]}
+            />
 
-            {FILTER_CATEGORIES.map((cat) => {
-              const v = CARE_TYPE_VISUALS[cat];
-              const Icon = v.Icon;
-              const active = typeFilter === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  data-testid={`calendar-filter-${cat}`}
-                  aria-pressed={active}
-                  onClick={() => setTypeFilter((curr) => (curr === cat ? 'all' : cat))}
-                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors min-h-[48px] ${
-                    active
-                      ? v.activeFilterClass
-                      : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#2B4334] dark:text-[#C5D5CA] hover:bg-[#E4EAD9]/60 dark:hover:bg-[#223028]'
-                  }`}
-                >
-                  <Icon
-                    className={`w-3.5 h-3.5 shrink-0 ${active ? '' : v.iconTextClass}`}
-                    aria-hidden
-                  />
-                  <span>{isHi ? v.labelHi : v.labelEn}</span>
-                </button>
-              );
-            })}
+            <SelectableListMenu<CalendarTaskFilter>
+              testId="calendar-type-filters"
+              optionTestIdPrefix="calendar-filter"
+              ariaLabel={isHi ? 'देखभाल प्रकार फ़िल्टर' : 'Filter by care type'}
+              value={typeFilter}
+              onChange={setTypeFilter}
+              options={[
+                {
+                  value: 'all' as CalendarTaskFilter,
+                  label: isHi ? 'सभी प्रकार की देखभाल' : 'All types',
+                },
+                ...FILTER_CATEGORIES.map((cat): SelectableListOption<CalendarTaskFilter> => {
+                  const v = CARE_TYPE_VISUALS[cat];
+                  const Icon = v.Icon;
+                  return {
+                    value: cat,
+                    label: isHi ? v.labelHi : v.labelEn,
+                    dotClassName: v.dotBgClass,
+                    icon: <Icon className={`w-3.5 h-3.5 ${v.iconTextClass}`} />,
+                  };
+                }),
+              ]}
+            />
           </div>
 
           {/* Color + Icon Legend */}
@@ -814,7 +797,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                           setActiveYearMonth(getYearMonthFromDate(cell.date));
                         }
                       }}
-                      className={`min-h-[48px] rounded-xl border py-1.5 px-1 sm:py-2 sm:px-2 text-left flex flex-col justify-between gap-1.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
+                      className={`min-h-[48px] min-w-0 overflow-hidden rounded-xl border py-1.5 px-1 sm:py-2 sm:px-2 text-left flex flex-col justify-between gap-1.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] ${
                         isToday
                           ? 'bg-[#E4EAD9] dark:bg-[#1E3529]'
                           : cell.inCurrentMonth
@@ -904,7 +887,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       type="button"
                       onClick={() => setSelectedDate(d)}
                       aria-pressed={isSelected}
-                      className={`min-h-[48px] rounded-xl border py-1.5 px-1 sm:p-2 text-center flex flex-col items-center justify-between gap-1 transition-all ${
+                      className={`min-h-[48px] min-w-0 overflow-hidden rounded-xl border py-1.5 px-1 sm:p-2 text-center flex flex-col items-center justify-between gap-1 transition-all ${
                         isToday
                           ? 'bg-[#E4EAD9] dark:bg-[#1E3529]'
                           : 'bg-[#FAF8F3] dark:bg-[#111714]'
@@ -998,7 +981,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <section
             data-testid="calendar-selected-day-panel"
             aria-label={isHi ? 'चयनित दिन के कार्य' : 'Selected day tasks'}
-            className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-4 space-y-3"
+            className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 space-y-3.5 sm:space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1033,7 +1016,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <section
             data-testid="calendar-up-next-panel"
             aria-label={isHi ? 'आगे आने वाले कार्य' : 'Up next'}
-            className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-3.5 sm:p-4 space-y-3"
+            className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 space-y-3.5 sm:space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1071,7 +1054,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                       key={`upnext-${group.key}`}
                       type="button"
                       onClick={() => handleJumpToDate(group.scheduledDate)}
-                      className="w-full text-left rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] hover:border-[#1F4E3D]/55 px-3 py-2.5 flex items-start justify-between gap-2.5 transition-colors min-h-[48px]"
+                      className="w-full text-left rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] hover:border-[#1F4E3D]/55 px-3.5 sm:px-3 py-3 sm:py-2.5 flex items-start justify-between gap-3 sm:gap-2.5 transition-colors min-h-[48px]"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">

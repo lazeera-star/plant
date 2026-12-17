@@ -102,6 +102,9 @@ export default defineConfig(() => {
         'lucide-react',
         '@supabase/supabase-js',
         'dexie',
+        'recharts',
+        'three',
+        'three/examples/jsm/environments/RoomEnvironment.js',
       ],
     },
     build: {
@@ -126,6 +129,9 @@ export default defineConfig(() => {
               }
               if (id.includes('/dexie/')) {
                 return 'offline-vendor';
+              }
+              if (id.includes('/node_modules/three/')) {
+                return 'three-vendor';
               }
             }
             if (

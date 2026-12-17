@@ -278,6 +278,7 @@ export interface CareTask {
   snoozeLabel?: string;
   isEstimated?: boolean;
   estimatedReason?: string;
+  customNote?: string;
   completedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -403,6 +404,10 @@ export interface PlantDiagnosisResult {
   };
   summaryExplanation: string;
   visionProvider?: string;
+  searchProvider?: string;
+  dataSourceTier?: 'grounded_research' | 'general_knowledge' | 'estimated_defaults';
+  sourceBadge?: string;
+  researchSources?: CatalogSourceLink[];
 }
 
 export interface PlantScanRecord {

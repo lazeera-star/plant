@@ -55,8 +55,8 @@ export const PrivacyNoticePage: React.FC<PrivacyNoticePageProps> = ({
           </h1>
           <p className="text-sm text-[#526057] dark:text-[#B9C5BD] leading-relaxed">
             {isHi
-              ? 'यह पृष्ठ सरल भाषा में बताता है कि Plantify क्या डेटा सहेजता है, Google Gemini को क्या भेजा जाता है, और केयरटेकर संपर्क विवरण कैसे संभाले जाते हैं।'
-              : 'Plain-language overview of what Plantify stores, what is sent to Google Gemini, how caretaker phone numbers are handled, and how you control your data.'}
+              ? 'यह पृष्ठ सरल भाषा में बताता है कि Plantify क्या डेटा सहेजता है, Pl@ntNet और Google Gemini को क्या भेजा जाता है, और केयरटेकर संपर्क विवरण कैसे संभाले जाते हैं।'
+              : 'Plain-language overview of what Plantify stores, what is sent to Pl@ntNet and Google Gemini, how caretaker phone numbers are handled, and how you control your data.'}
           </p>
         </header>
 
@@ -93,18 +93,20 @@ export const PrivacyNoticePage: React.FC<PrivacyNoticePageProps> = ({
             </ul>
           </section>
 
-          {/* 2. Photos and chat text sent to Google Gemini */}
+          {/* 2. Photos and chat text sent to Pl@ntNet and Google Gemini */}
           <section className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-5 space-y-2.5">
             <div className="flex items-center gap-2 text-[#123524] dark:text-[#9BB39E]">
               <Camera className="w-4 h-4 shrink-0" />
               <h2 className="font-display text-lg font-semibold text-[#123524] dark:text-[#F3EFE6]">
-                {isHi ? '2. Google Gemini को भेजा जाने वाला डेटा' : '2. Photos and chat text sent to Google Gemini'}
+                {isHi
+                  ? '2. Pl@ntNet और Google Gemini को भेजा जाने वाला डेटा'
+                  : '2. Scan photos and chat text sent to Pl@ntNet & Google Gemini'}
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-[#526057] dark:text-[#B9C5BD] leading-relaxed">
               {isHi
-                ? 'जब आप पौधे को स्कैन करते हैं, रोग की जाँच करते हैं, देखभाल गाइड बनाते हैं या प्लांट हेल्पर चैट में प्रश्न पूछते हैं, तो आपके द्वारा अपलोड की गई पौधों की फ़ोटो और चैट/नोट टेक्स्ट हमारे सर्वर के माध्यम से Google Gemini API को भेजे जाते हैं ताकि उत्तर और देखभाल सुझाव तैयार किए जा सकें। कृपया संवेदनशील व्यक्तिगत जानकारी या निजी दस्तावेज़ों की फ़ोटो अपलोड न करें।'
-                : 'When you scan a plant, run a health diagnosis, generate a care guide, or ask questions in the Plant Helper chat, the plant photos and chat text/notes you submit are sent through our server to Google Gemini to generate identifications, care guides, and answers. Please avoid uploading photos or chat messages containing sensitive personal information.'}
+                ? 'जब आप पौधे की पहचान के लिए कैमरा स्कैन करते हैं, तो आपके द्वारा अपलोड की गई स्कैन फ़ोटो हमारे सर्वर के माध्यम से Pl@ntNet और Google Gemini को भेजी जाती हैं ताकि प्रजाति की पहचान, पृष्ठभूमि रोशनी के संकेत और देखभाल सुझाव तैयार किए जा सकें। रोग की जाँच, देखभाल गाइड और प्लांट हेल्पर चैट प्रश्न Google Gemini को भेजे जाते हैं। कृपया संवेदनशील व्यक्तिगत जानकारी या निजी दस्तावेज़ों की फ़ोटो अपलोड न करें।'
+                : 'When you scan a plant to identify it, the scan photos you submit are sent through our server to Pl@ntNet and Google Gemini to identify the species, check background lighting hints, and explain care. Health diagnosis photos, care guide requests, and Plant Helper chat messages are sent to Google Gemini. Please avoid uploading photos or messages containing sensitive personal information.'}
             </p>
           </section>
 

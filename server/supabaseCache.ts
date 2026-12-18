@@ -556,6 +556,7 @@ export async function lookupPlantCatalogRow(params: {
     expandedClauses.push(`regional_names.ilike.*${term}*`);
   }
   if (cleanSci) {
+    expandedClauses.push(`latin_name.ilike.${cleanSci}`);
     expandedClauses.push(`synonyms.cs.{${cleanSci}}`);
   }
   for (const term of nameTerms.slice(0, 2)) {

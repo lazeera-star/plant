@@ -70,7 +70,7 @@ describe('Part 2: Supabase pgvector Schema & Allowed Env Vars', () => {
     expect(sql).toContain('where c.user_id = auth.uid()');
   });
 
-  it('keeps strictly the 6 allowed env vars in .env.example and Free-Tier Gemini models', () => {
+  it('keeps strictly the allowed env vars in .env.example and Free-Tier Gemini models', () => {
     const envExample = fs.readFileSync(path.resolve(process.cwd(), '.env.example'), 'utf8');
     const keys = envExample
       .split('\n')
@@ -82,6 +82,7 @@ describe('Part 2: Supabase pgvector Schema & Allowed Env Vars', () => {
     expect(keys).toEqual([
       'APP_URL',
       'GEMINI_API_KEY',
+      'PLANTNET_API_KEY',
       'SUPABASE_ANON_KEY',
       'SUPABASE_URL',
       'VITE_SUPABASE_ANON_KEY',

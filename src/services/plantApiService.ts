@@ -258,3 +258,17 @@ export async function fetchAiPlantCareGuideApi(params: {
   return guide;
 }
 
+export async function fetchScanDiagnosticsApi(): Promise<
+  import('../types').ScanDiagnosticEntry[]
+> {
+  const headers = await getSupabaseAuthHeaders();
+  const data = await apiFetchJson<{
+    diagnostics?: import('../types').ScanDiagnosticEntry[];
+  }>('/api/ai/scan-diagnostics', {
+    method: 'GET',
+    headers,
+    timeoutMs: 12_000,
+  });
+  return Array.isArray(data.diagnostics) ? data.diagnostics : [];
+}
+

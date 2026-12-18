@@ -311,12 +311,39 @@ export interface BackgroundLightHint {
   observation: string;
 }
 
+export type PlantScanOrgan = 'auto' | 'leaf' | 'flower' | 'fruit' | 'bark';
+
+export interface ScanDiagnosticEntry {
+  id: string;
+  timestamp: string;
+  imageCount: number;
+  byteSizes: number[];
+  totalBytes: number;
+  mimeTypes: string[];
+  organs: PlantScanOrgan[];
+  providerUsed: 'plantnet' | 'gemini' | 'cache' | 'none';
+  fallbackUsed: boolean;
+  httpStatusOrCategory: string;
+  latencyMs: number;
+  parsePassed: boolean;
+  candidateCount: number;
+  topScore: number;
+  errorCode?: string;
+}
+
 export interface PlantIdentificationCandidate {
   commonName: string;
   localizedCommonName?: string;
+  hindiName?: string;
   scientificName: string;
+  family?: string;
   confidence: number;
+  score?: number;
+  confidenceLabel?: 'Very likely' | 'Possible';
   reason: string;
+  catalogPhotoUrl?: string;
+  catalogId?: string;
+  matchedInCatalog?: boolean;
 }
 
 export interface PlantIdentificationResult {
@@ -335,6 +362,18 @@ export interface PlantIdentificationResult {
   confidence: number;
   alternatives: Array<{ commonName: string; scientificName: string; confidence?: number; reason: string }>;
   candidates?: PlantIdentificationCandidate[];
+  preselectedCandidateIndex?: number | null;
+  preselectionLeadMargin?: number;
+  providerUsed?: 'plantnet' | 'gemini' | 'none';
+  fallbackUsed?: boolean;
+  bothProvidersFailed?: boolean;
+  showNameSearchFallback?: boolean;
+  attribution?: {
+    provider: 'plantnet';
+    text: string;
+    url: string;
+  };
+  diagnostic?: ScanDiagnosticEntry;
   characteristics: string[];
   indoorOutdoorSuitability: 'indoor' | 'outdoor' | 'both';
   careRequirements: {

@@ -96,6 +96,53 @@ export function isValidImageUpload(mimeType: unknown, base64Data: unknown): bool
   return true;
 }
 
+/**
+ * Validates base64 image payload by real magic bytes and size cap, returning the
+ * verified canonical MIME type ('image/jpeg' | 'image/png' | 'image/webp'),
+ * stripped base64 data, and decoded byte size.
+ */
+export function resolveValidatedImageUpload(
+  declaredMime: unknown,
+  base64Data: unknown,
+): { mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; base64: string; bytes: number } | null {
+  if (typeof base64Data !== 'string') return null;
+
+  const headerMimeMatch = /^data:(image\/[a-zA-Z0-9+.-]+);base64,/i.exec(base64Data);
+  const rawDeclared =
+    typeof declaredMime === 'string' && declaredMime.trim()
+      ? declaredMime.trim().toLowerCase().replace('image/jpg', 'image/jpeg')
+      : headerMimeMatch?.[1]?.toLowerCase().replace('image/jpg', 'image/jpeg') || '';
+
+  const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  if (rawDeclared && !allowedMimes.has(rawDeclared)) {
+    return null;
+  }
+
+  const cleaned = stripBase64DataUrlHeader(base64Data);
+  if (cleaned.length < 16 || cleaned.length > 3_200_000) return null;
+  if (!/^[A-Za-z0-9+/=]+$/.test(cleaned)) return null;
+
+  let headerBytes: Buffer;
+  try {
+    headerBytes = Buffer.from(cleaned.slice(0, 32), 'base64');
+  } catch {
+    return null;
+  }
+
+  const detectedMime = detectImageMagicMime(headerBytes);
+  if (!detectedMime) return null;
+
+  const padding = cleaned.endsWith('==') ? 2 : cleaned.endsWith('=') ? 1 : 0;
+  const bytes = Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+  if (bytes <= 0 || bytes > 2_500_000) return null;
+
+  return {
+    mimeType: detectedMime,
+    base64: cleaned,
+    bytes,
+  };
+}
+
 export function isSafePublicHttpUrl(rawUrl: string): boolean {
   if (typeof rawUrl !== 'string') return false;
   const trimmed = rawUrl.trim();

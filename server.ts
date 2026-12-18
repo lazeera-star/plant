@@ -22,11 +22,17 @@ import { classifyGeminiError, GeminiServiceError } from './server/geminiErrors.t
 import {
   buildSafeDefaultIdentification,
   diagnosePlantWithVision,
-  identifyPlantWithVision,
   verifyIdentificationCandidateWithSearch,
   VisionServiceError,
+  type PlantOrganType,
   type VisionImageInput,
 } from './server/vision.ts';
+import {
+  consumeUserDailyScanQuota,
+  getUserScanDiagnostics,
+  identifyPlantWithProviders,
+  recordScanDiagnostic,
+} from './server/visionProviders.ts';
 import {
   getNightlyCronStatus,
   getUserLatestReplannedResult,
@@ -35,7 +41,6 @@ import {
   stopNightlyPlannerCron,
 } from './server/nightlyCron.ts';
 import { searchProvider } from './server/searchProvider.ts';
-import { matchPlantCatalogEntry } from './server/supabaseCache.ts';
 import { resolvePlantImageServer } from './server/plantImages.ts';
 import { fetchSafeAllowlistedImage, ImageProxyError } from './server/imageProxy.ts';
 import { geminiDailyQuotaMiddleware } from './server/geminiQuota.ts';
@@ -106,11 +111,10 @@ import {
 import {
   createIpBackstopRateLimiter,
   createRateLimiter,
-  isValidImageUpload,
   originCheckMiddleware,
+  resolveValidatedImageUpload,
   sanitizeText,
   securityHeadersMiddleware,
-  stripBase64DataUrlHeader,
 } from './server/security.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -192,32 +196,33 @@ export function createApp() {
     apiIpRateLimit(req, res, next);
   });
 
-  function extractValidatedImages(body: {
-    images?: Array<{ base64: string; mimeType?: string }>;
-    imageBase64?: string;
-    mimeType?: string;
-  }): VisionImageInput[] | null {
+  function extractValidatedImages(
+    body: {
+      images?: Array<{ base64: string; mimeType?: string; organ?: PlantOrganType }>;
+      organs?: PlantOrganType[];
+      imageBase64?: string;
+      mimeType?: string;
+    },
+    maxImages = 3,
+  ): VisionImageInput[] | null {
     const rawList =
       Array.isArray(body.images) && body.images.length > 0
-        ? body.images.slice(0, 2)
+        ? body.images.slice(0, maxImages)
         : body.imageBase64
-        ? [{ base64: body.imageBase64, mimeType: body.mimeType }]
+        ? [{ base64: body.imageBase64, mimeType: body.mimeType, organ: body.organs?.[0] }]
         : [];
     if (rawList.length === 0) return null;
     const valid: VisionImageInput[] = [];
-    for (const item of rawList) {
-      const rawBase64 = typeof item.base64 === 'string' ? item.base64 : '';
-      const headerMimeMatch = /^data:(image\/[a-zA-Z0-9+.-]+);base64,/i.exec(rawBase64);
-      const normalizedMime = (
-        typeof item.mimeType === 'string' && item.mimeType.trim()
-          ? item.mimeType.trim().toLowerCase()
-          : headerMimeMatch?.[1]?.toLowerCase() || 'image/jpeg'
-      ).replace('image/jpg', 'image/jpeg');
-      const cleanedBase64 = stripBase64DataUrlHeader(rawBase64);
-      if (!isValidImageUpload(normalizedMime, cleanedBase64)) return null;
+    for (let i = 0; i < rawList.length; i++) {
+      const item = rawList[i];
+      const resolved = resolveValidatedImageUpload(item.mimeType, item.base64);
+      if (!resolved) return null;
+      const organ: PlantOrganType = item.organ || body.organs?.[i] || 'auto';
       valid.push({
-        mimeType: normalizedMime as VisionImageInput['mimeType'],
-        base64: cleanedBase64,
+        mimeType: resolved.mimeType,
+        base64: resolved.base64,
+        bytes: resolved.bytes,
+        organ,
       });
     }
     return valid;
@@ -551,21 +556,83 @@ export function createApp() {
   );
 
   // ---------------------------------------------------------------------------
-  // AI Plant Identification (Step 3a Vision + Shared Fallback Chain)
+  // Scan Diagnostics (Authenticated Last 10 Scans — Zero Image Data / Secrets)
+  // ---------------------------------------------------------------------------
+  app.get('/api/ai/scan-diagnostics', requireAuth, (req: AuthenticatedRequest, res) => {
+    const validQuery = validateRequestInput(emptyQuerySchema, req.query, res, 'INVALID_QUERY');
+    if (!validQuery) return;
+    res.setHeader('Cache-Control', 'no-store');
+    sendJsonOk(res, {
+      diagnostics: getUserScanDiagnostics(req.authUser!.uid),
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // AI Plant Identification (Pl@ntNet v2 Primary + Gemini Vision Fallback)
   // ---------------------------------------------------------------------------
   app.post('/api/ai/identify', ...geminiGuards, async (req: AuthenticatedRequest, res) => {
     try {
       const body = validateRequestInput(aiIdentifyBodySchema, req.body, res, 'VALIDATION_ERROR');
       if (!body) return;
 
-      const images = extractValidatedImages(body);
+      const userId = req.authUser!.uid;
+      const images = extractValidatedImages(body, 3);
       if (!images) {
+        recordScanDiagnostic(userId, {
+          imageCount: Array.isArray(body.images) ? body.images.length : body.imageBase64 ? 1 : 0,
+          byteSizes: [],
+          totalBytes: 0,
+          mimeTypes: Array.isArray(body.images)
+            ? body.images.map((i) => i.mimeType || 'unknown')
+            : [body.mimeType || 'unknown'],
+          organs: [],
+          providerUsed: 'none',
+          fallbackUsed: false,
+          httpStatusOrCategory: '400_INVALID_IMAGE',
+          latencyMs: 0,
+          parsePassed: false,
+          candidateCount: 0,
+          topScore: 0,
+          errorCode: 'INVALID_IMAGE_UPLOAD',
+        });
         sendJsonError(
           res,
           400,
           'INVALID_IMAGE_UPLOAD',
-          'Provide 1–2 valid JPEG, PNG, or WebP photos under 2.4MB each.',
+          'Provide 1–3 valid JPEG, PNG, or WebP photos under 2.4MB each.',
         );
+        return;
+      }
+
+      const scanQuota = consumeUserDailyScanQuota(userId);
+      res.setHeader('X-Scan-RateLimit-Limit', String(scanQuota.limit));
+      res.setHeader('X-Scan-RateLimit-Remaining', String(scanQuota.remaining));
+      if (!scanQuota.allowed) {
+        res.setHeader('Retry-After', String(scanQuota.retryAfterSeconds));
+        recordScanDiagnostic(userId, {
+          imageCount: images.length,
+          byteSizes: images.map((i) => i.bytes || 0),
+          totalBytes: images.reduce((acc, i) => acc + (i.bytes || 0), 0),
+          mimeTypes: images.map((i) => i.mimeType),
+          organs: images.map((i) => i.organ || 'auto'),
+          providerUsed: 'none',
+          fallbackUsed: false,
+          httpStatusOrCategory: '429_DAILY_SCAN_CAP',
+          latencyMs: 0,
+          parsePassed: false,
+          candidateCount: 0,
+          topScore: 0,
+          errorCode: 'SCAN_DAILY_QUOTA_EXCEEDED',
+        });
+        res.status(429).json({
+          ok: false,
+          error: {
+            code: 'SCAN_DAILY_QUOTA_EXCEEDED',
+            message: `You've used your ${scanQuota.limit} camera scans for today. You can still search the plant list by name, and your scan quota resets tomorrow.`,
+            retryable: false,
+            retryAfterSeconds: scanQuota.retryAfterSeconds,
+          },
+        });
         return;
       }
 
@@ -573,158 +640,62 @@ export function createApp() {
 
       let visionResult;
       try {
-        visionResult = await identifyPlantWithVision({
+        visionResult = await identifyPlantWithProviders({
           images,
           language: lang,
+          userId,
+          authHeader: req.headers.authorization,
           environmentHint: body.environmentHint,
         });
       } catch (visionErr) {
         const classified = classifyGeminiError(visionErr);
-        console.warn('[API /api/ai/identify] Vision failed, applying safe default fallback:', classified.code, classified.message);
+        console.warn(
+          '[API /api/ai/identify] Vision orchestrator failed, applying safe default fallback:',
+          classified.code,
+          classified.message,
+        );
         const safeFallback = buildSafeDefaultIdentification({
           language: lang,
           upstreamError: { code: classified.code, message: classified.message },
         });
-        sendJsonOk(res, safeFallback);
+        sendJsonOk(res, {
+          ...safeFallback,
+          candidates: [],
+          preselectedCandidateIndex: null,
+          preselectionLeadMargin: 0,
+          providerUsed: 'none',
+          fallbackUsed: true,
+          bothProvidersFailed: true,
+          showNameSearchFallback: true,
+        });
         return;
       }
 
-      if (visionResult.identified && visionResult.confidence >= 0.65) {
-        const primaryCommon =
-          visionResult.commonName && visionResult.commonName !== 'Unknown plant'
-            ? visionResult.commonName
-            : '';
-        const primarySci =
-          visionResult.scientificName &&
-          visionResult.scientificName !== 'Species undetermined' &&
-          visionResult.scientificName !== 'Species to confirm'
-            ? visionResult.scientificName
-            : '';
-        const aliasTerms = [
-          visionResult.localizedCommonName,
-          visionResult.plant_name,
-          ...(visionResult.candidates?.slice(0, 2).map((c) => c.commonName) || []),
-          ...(visionResult.candidates?.slice(0, 2).map((c) => c.localizedCommonName || '') || []),
-        ].filter(Boolean) as string[];
-
-        const catalogMatch =
-          primaryCommon || primarySci || aliasTerms.length > 0
-            ? await matchPlantCatalogEntry({
-                commonName: primaryCommon,
-                scientificName: primarySci,
-                aliases: aliasTerms,
-                authHeader: req.headers.authorization,
-              })
-            : null;
-
-        if (catalogMatch) {
-          const row = catalogMatch.row;
-          if (
-            (!visionResult.scientificName ||
-              visionResult.scientificName === 'Species undetermined') &&
-            row.scientific_name
-          ) {
-            visionResult.scientificName = row.scientific_name;
-            visionResult.likelySpecies = row.scientific_name;
-          }
-          if (
-            (!visionResult.commonName || visionResult.commonName === 'Unknown plant') &&
-            row.common_name
-          ) {
-            visionResult.commonName = row.common_name;
-            visionResult.plant_name = row.common_name;
-          }
-          if (!visionResult.family && row.family) {
-            visionResult.family = row.family;
-          }
-          if (
-            row.indoor_outdoor === 'indoor' ||
-            row.indoor_outdoor === 'outdoor' ||
-            row.indoor_outdoor === 'both'
-          ) {
-            visionResult.indoorOutdoorSuitability = row.indoor_outdoor;
-          }
-          if (row.water_frequency_days) {
-            visionResult.careRequirements.wateringIntervalDays = row.water_frequency_days;
-            visionResult.watering_frequency_days = row.water_frequency_days;
-          }
-          if (row.fertilizing_interval_days) {
-            visionResult.careRequirements.fertilizingIntervalDays =
-              row.fertilizing_interval_days;
-          }
-          if (row.pruning_interval_days) {
-            visionResult.careRequirements.pruningIntervalDays = row.pruning_interval_days;
-          }
-          if (row.light_description) {
-            visionResult.careRequirements.sunlight = row.light_description;
-          }
-          if (row.watering_guidance) {
-            visionResult.careRequirements.watering = row.watering_guidance;
-          }
-          if (row.soil_type) {
-            visionResult.careRequirements.soil = row.soil_type;
-          }
-          if (row.humidity) {
-            visionResult.careRequirements.humidity = row.humidity;
-          }
-          if (row.temperature_range) {
-            visionResult.careRequirements.temperature = row.temperature_range;
-          }
-          if (row.fertilizer_type) {
-            visionResult.careRequirements.fertilizer = row.fertilizer_type;
-          }
-          if (
-            row.pet_safe === false &&
-            row.toxicity_to_pets &&
-            !visionResult.warnings.includes(row.toxicity_to_pets)
-          ) {
-            visionResult.warnings = [row.toxicity_to_pets, ...visionResult.warnings].slice(0, 6);
-          }
-          if (
-            row.source_url &&
-            !(visionResult.researchSources || []).some((s) => s.url === row.source_url)
-          ) {
-            visionResult.researchSources = [
-              ...(visionResult.researchSources || []),
-              {
-                title: `${row.common_name || primaryCommon || 'Plant'} Botanical Reference`,
-                url: row.source_url,
-                publisher: row.source_attribution || 'Plantify Botanical Catalog',
-              },
-            ].slice(0, 5);
-          }
-          visionResult.searchEnriched = Boolean(row.source_url);
-          visionResult.searchProvider = catalogMatch.source;
-          visionResult.dataSourceTier =
-            catalogMatch.source === 'supabase_plant_catalog'
-              ? 'supabase_cache'
-              : row.source_url
-              ? 'grounded_research'
-              : 'general_knowledge';
-          visionResult.sourceBadge =
-            lang === 'hi' ? 'Plantify कैटलॉग से मिलान' : 'Matched in Plantify Catalog';
-        }
-
-        if (!body.skipCareEnrichment && (!catalogMatch || !isSearchGroundingInCooldown())) {
+      if (
+        !visionResult.bothProvidersFailed &&
+        visionResult.isPlantDetected &&
+        !body.skipCareEnrichment &&
+        !isSearchGroundingInCooldown()
+      ) {
+        const topCandidate = visionResult.candidates[0];
+        if (visionResult.identified && topCandidate) {
           const queryTerm =
-            primarySci ||
-            (visionResult.scientificName &&
-            visionResult.scientificName !== 'Species undetermined' &&
-            visionResult.scientificName !== 'Species to confirm'
-              ? visionResult.scientificName
-              : visionResult.commonName);
+            topCandidate.scientificName &&
+            topCandidate.scientificName !== 'Species undetermined' &&
+            topCandidate.scientificName !== 'Species to confirm'
+              ? topCandidate.scientificName
+              : topCandidate.commonName;
           if (queryTerm && queryTerm !== 'Unknown plant') {
             try {
               const enriched = await searchProvider.searchPlantWithFallback({
                 rawQuery: queryTerm,
                 language: lang,
                 authHeader: req.headers.authorization,
-                userId: req.authUser?.uid,
+                userId,
                 environmentNote:
                   visionResult.backgroundHints?.observation || body.environmentHint,
                 preferLiveSearch: true,
               });
-
               const item = enriched.item;
               const mergedSources = [...(visionResult.researchSources || [])];
               for (const src of enriched.sources || []) {
@@ -732,54 +703,20 @@ export function createApp() {
                   mergedSources.push(src);
                 }
               }
-
-              if (enriched.dataSourceTier === 'grounded_research' || !catalogMatch) {
-                visionResult.searchEnriched =
-                  enriched.dataSourceTier === 'grounded_research' ||
-                  enriched.dataSourceTier === 'supabase_cache';
+              visionResult.researchSources = mergedSources.slice(0, 5);
+              if (enriched.dataSourceTier === 'grounded_research') {
+                visionResult.searchEnriched = true;
                 visionResult.searchProvider = enriched.provider;
                 visionResult.dataSourceTier = enriched.dataSourceTier;
                 visionResult.sourceBadge = enriched.sourceBadge;
-                visionResult.researchSources = mergedSources.slice(0, 5);
-                visionResult.upstreamError = enriched.upstreamError;
-              } else if (mergedSources.length > 0) {
-                visionResult.researchSources = mergedSources.slice(0, 5);
-              }
-
-              if (!catalogMatch || enriched.dataSourceTier === 'grounded_research') {
                 visionResult.careRequirements.wateringIntervalDays =
                   item.waterFrequencyDays || visionResult.careRequirements.wateringIntervalDays;
                 visionResult.watering_frequency_days =
                   item.waterFrequencyDays || visionResult.watering_frequency_days;
-                visionResult.careRequirements.fertilizingIntervalDays =
-                  item.fertilizingIntervalDays ||
-                  visionResult.careRequirements.fertilizingIntervalDays;
-                visionResult.careRequirements.pruningIntervalDays =
-                  item.pruningIntervalDays || visionResult.careRequirements.pruningIntervalDays;
-                visionResult.careRequirements.pestInspectionDays =
-                  item.pestInspectionDays || visionResult.careRequirements.pestInspectionDays;
                 visionResult.careRequirements.sunlight =
                   item.lightDescription || visionResult.careRequirements.sunlight;
                 visionResult.careRequirements.watering =
                   item.wateringGuidance || visionResult.careRequirements.watering;
-                visionResult.careRequirements.soil =
-                  item.soilType || visionResult.careRequirements.soil;
-                visionResult.careRequirements.humidity =
-                  item.humidity || visionResult.careRequirements.humidity;
-                visionResult.careRequirements.temperature =
-                  item.temperatureRange || visionResult.careRequirements.temperature;
-                visionResult.careRequirements.fertilizer =
-                  item.fertilizerType || visionResult.careRequirements.fertilizer;
-                if (
-                  !item.petSafe &&
-                  item.toxicityToPets &&
-                  !visionResult.warnings.includes(item.toxicityToPets)
-                ) {
-                  visionResult.warnings = [item.toxicityToPets, ...visionResult.warnings].slice(
-                    0,
-                    6,
-                  );
-                }
               }
             } catch (enrichErr) {
               console.info(
@@ -788,16 +725,7 @@ export function createApp() {
               );
             }
           }
-        }
-      } else if (
-        visionResult.isPlantDetected &&
-        !visionResult.identified &&
-        (visionResult.candidates?.length ?? 0) > 0 &&
-        !body.skipCareEnrichment &&
-        !isSearchGroundingInCooldown()
-      ) {
-        const topCandidate = visionResult.candidates[0];
-        if (topCandidate && (topCandidate.scientificName || topCandidate.commonName)) {
+        } else if (!visionResult.identified && topCandidate) {
           try {
             const candidateVerify = await verifyIdentificationCandidateWithSearch({
               commonName: topCandidate.commonName,

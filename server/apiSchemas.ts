@@ -109,16 +109,20 @@ export const plantImageQuerySchema = z
 // ---------------------------------------------------------------------------
 // Shared Vision Image Schema (/api/ai/identify & /api/ai/diagnose)
 // ---------------------------------------------------------------------------
+export const VISION_ORGAN_ENUM = z.enum(['auto', 'leaf', 'flower', 'fruit', 'bark']);
+
 const visionImageItemSchema = z
   .object({
     base64: z.string().min(16).max(3_500_000),
     mimeType: IMAGE_MIME_ENUM.optional(),
+    organ: VISION_ORGAN_ENUM.optional(),
   })
   .strict();
 
 export const aiIdentifyBodySchema = z
   .object({
-    images: z.array(visionImageItemSchema).min(1).max(2).optional(),
+    images: z.array(visionImageItemSchema).min(1).max(3).optional(),
+    organs: z.array(VISION_ORGAN_ENUM).max(3).optional(),
     imageBase64: z.string().min(16).max(3_500_000).optional(),
     mimeType: IMAGE_MIME_ENUM.optional(),
     language: LANGUAGE_ENUM.optional(),
@@ -127,7 +131,7 @@ export const aiIdentifyBodySchema = z
   })
   .strict()
   .refine((b) => (Array.isArray(b.images) && b.images.length > 0) || Boolean(b.imageBase64), {
-    message: 'Provide 1–2 compressed JPEG, PNG, or WebP photos under 2.4MB each.',
+    message: 'Provide 1–3 compressed JPEG, PNG, or WebP photos under 2.4MB each.',
   });
 
 export const aiDiagnoseBodySchema = z

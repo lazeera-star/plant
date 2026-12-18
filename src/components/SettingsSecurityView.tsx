@@ -1269,8 +1269,8 @@ export const SettingsSecurityView: React.FC<SettingsSecurityViewProps> = ({
 
         <p className="text-xs text-[#526057] dark:text-[#B9C5BD] leading-relaxed rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5">
           {isHi
-            ? 'आपके पौधे और निजी फ़ोटो आपके खाते में सहेजे जाते हैं। स्कैन फ़ोटो और सहायक प्रश्न Google Gemini को भेजे जाते हैं। केयरटेकर फ़ोन नंबर तीसरे पक्ष का डेटा है जिसे आप कभी भी हटा सकते हैं।'
-            : 'Your plants and private photos are stored in your account. Scan photos and assistant messages are sent to Google Gemini. Caretaker phone numbers are third-party data you can remove at any time.'}
+            ? 'आपके पौधे और निजी फ़ोटो आपके खाते में सहेजे जाते हैं। स्कैन फ़ोटो Pl@ntNet और Google Gemini को भेजी जाती हैं, और सहायक प्रश्न Google Gemini को भेजे जाते हैं। केयरटेकर फ़ोन नंबर तीसरे पक्ष का डेटा है जिसे आप कभी भी हटा सकते हैं।'
+            : 'Your plants and private photos are stored in your account. Scan photos are sent to Pl@ntNet and Google Gemini, and assistant messages are sent to Google Gemini. Caretaker phone numbers are third-party data you can remove at any time.'}
         </p>
 
         {isDemoAuthUser(user) && (

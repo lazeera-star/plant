@@ -46,7 +46,7 @@ import { ScientificDetailsToggle } from './ScientificDetailsToggle';
 import { getDisplayCommonName } from '../lib/botanicalPlainLanguage';
 import { play } from '../lib/sound';
 import { formatTime12h } from '../lib/timeFormat';
-import { fetchAiPlantCareGuideApi } from '../services/plantApiService';
+import { fetchAiPlantCareGuideApi, fetchScanDiagnosticsApi } from '../services/plantApiService';
 import type {
   CareTask,
   Plant,
@@ -55,13 +55,63 @@ import type {
   PlantDiagnosisResult,
   PlantIdentificationCandidate,
   PlantIdentificationResult,
+  PlantScanOrgan,
   PlantScanRecord,
   ResearchSource,
+  ScanDiagnosticEntry,
   SupportedLanguage,
   UserSchedule,
 } from '../types';
 
 type CameraMode = 'identify' | 'diagnose';
+type CapturedScanPhoto = CompressedImage & { organ: PlantScanOrgan };
+
+const ORGAN_OPTIONS: Array<{ value: PlantScanOrgan; labelEn: string; labelHi: string }> = [
+  { value: 'auto', labelEn: 'Auto / Whole plant', labelHi: 'ऑटो / पूरा पौधा' },
+  { value: 'leaf', labelEn: 'Leaf', labelHi: 'पत्ती' },
+  { value: 'flower', labelEn: 'Flower', labelHi: 'फूल' },
+  { value: 'fruit', labelEn: 'Fruit', labelHi: 'फल' },
+  { value: 'bark', labelEn: 'Stem / Bark', labelHi: 'तना / छाल' },
+];
+
+const PHOTO_TIPS_EN = [
+  'Add up to 3 photos: whole plant, a sharp leaf close-up, and a flower or fruit if visible.',
+  'Shoot in bright, natural daylight with a clear background.',
+  'Photograph the real plant — avoid taking photos of screens or printed images.',
+];
+
+const PHOTO_TIPS_HI = [
+  'अधिकतम 3 फ़ोटो लें: पूरा पौधा, पत्ती का स्पष्ट क्लोज़-अप, और यदि हो तो फूल या फल।',
+  'प्राकृतिक दिन की रोशनी में स्पष्ट पृष्ठभूमि के साथ फ़ोटो लें।',
+  'सीधे असली पौधे की फ़ोटो लें — मोबाइल या कंप्यूटर स्क्रीन की फ़ोटो न लें।',
+];
+
+const PlantNetCreditBadge: React.FC<{ language: SupportedLanguage }> = ({ language }) => (
+  <a
+    href="https://plantnet.org"
+    target="_blank"
+    rel="noreferrer noopener"
+    data-testid="plantnet-attribution"
+    className="inline-flex items-center gap-1.5 rounded-lg border border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#1C2A22] px-2.5 py-1 text-[11px] font-semibold text-[#1F4E3D] dark:text-[#C5DFCA] hover:underline"
+  >
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <circle cx="12" cy="12" r="10" fill="#1F4E3D" />
+      <path
+        d="M7.5 14.5C7.5 10.2 10.6 7.5 16.5 7.5C16.5 13.4 13.8 16.5 9.5 16.5C8.7 16.5 8 16.3 7.5 16V14.5Z"
+        fill="#A9D6B5"
+      />
+      <path d="M8 16.5L13.5 11" stroke="#123524" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+    <span>{language === 'hi' ? 'Pl@ntNet द्वारा संचालित' : 'Powered by Pl@ntNet'}</span>
+  </a>
+);
 type LightProximity = 'right_by_window' | 'near_window' | 'across_room' | 'outdoors';
 
 interface IdentifyPlantViewProps {
@@ -226,8 +276,9 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
-  const [capturedImages, setCapturedImages] = useState<CompressedImage[]>([]);
+  const [capturedImages, setCapturedImages] = useState<CapturedScanPhoto[]>([]);
   const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeStage, setAnalyzeStage] = useState<0 | 1 | 2 | 3>(0);
   const [progressMessage, setProgressMessage] = useState('');
   const [retryingNotice, setRetryingNotice] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -238,11 +289,14 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   const [bgResearchQuery, setBgResearchQuery] = useState('');
   const bgResearchRunIdRef = useRef(0);
 
-  // Plant List Picker fallback search state (shown when AI identify is busy/unavailable)
+  // Plant List Picker fallback search state (shown when AI identify is busy/unavailable or "Not my plant?")
   const [pickerSearch, setPickerSearch] = useState('');
 
   // Identify state
   const [identifyResult, setIdentifyResult] = useState<PlantIdentificationResult | null>(null);
+  const [selectedCandidateIdx, setSelectedCandidateIdx] = useState<number | null>(null);
+  const [candidateConfirmed, setCandidateConfirmed] = useState(false);
+  const [showMoreCandidates, setShowMoreCandidates] = useState(false);
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
   const [editablePlantName, setEditablePlantName] = useState('');
   const [locationChoice, setLocationChoice] = useState('Living Room Window');
@@ -254,6 +308,11 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   const [indoorOutdoor, setIndoorOutdoor] = useState<'indoor' | 'outdoor' | 'both'>('indoor');
   const [savingPlant, setSavingPlant] = useState(false);
   const [pickingCandidate, setPickingCandidate] = useState<string | null>(null);
+
+  // Scan diagnostics debug panel state (last 10 scans, zero image data)
+  const [debugOpen, setDebugOpen] = useState(false);
+  const [scanDiagnostics, setScanDiagnostics] = useState<ScanDiagnosticEntry[]>([]);
+  const [debugLoading, setDebugLoading] = useState(false);
 
   // Confirmed plant + schedule summary
   const [confirmedSummary, setConfirmedSummary] = useState<{
@@ -330,10 +389,31 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     };
   }, [cameraActive, facingMode]);
 
+  const refreshScanDiagnostics = async () => {
+    setDebugLoading(true);
+    try {
+      const items = await fetchScanDiagnosticsApi();
+      setScanDiagnostics(items);
+    } catch {
+      // Keep last known diagnostics
+    } finally {
+      setDebugLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (debugOpen) {
+      void refreshScanDiagnostics();
+    }
+  }, [debugOpen]);
+
   const clearResults = () => {
     bgResearchRunIdRef.current += 1;
     careGuideRunRef.current += 1;
     setIdentifyResult(null);
+    setSelectedCandidateIdx(null);
+    setCandidateConfirmed(false);
+    setShowMoreCandidates(false);
     setDiagnosisResult(null);
     setActiveScanId(null);
     setDiagnosisScanId(null);
@@ -447,12 +527,12 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       return;
     }
     try {
-      const frame = captureVideoFrame(videoRef.current, 896, 0.74);
+      const frame = captureVideoFrame(videoRef.current, 1024, 0.8);
       if (!frame.base64 || frame.base64.length < 16 || !frame.mimeType) {
         throw new Error('Captured camera frame was empty.');
       }
       play('scanShutter');
-      setCapturedImages((prev) => [...prev, frame].slice(-2));
+      setCapturedImages((prev) => [...prev, { ...frame, organ: 'auto' as PlantScanOrgan }].slice(-3));
       clearResults();
       stopCamera();
     } catch (err) {
@@ -464,17 +544,18 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).slice(0, 2);
+    const files = Array.from(e.target.files || []).slice(0, 3);
     if (files.length === 0) return;
     setCameraError(null);
     setApiError(null);
     try {
-      const compressedList: CompressedImage[] = [];
+      const compressedList: CapturedScanPhoto[] = [];
       for (const file of files) {
-        compressedList.push(await compressImageFile(file, 896, 0.74));
+        const compressed = await compressImageFile(file, 1024, 0.8);
+        compressedList.push({ ...compressed, organ: 'auto' });
       }
       play('scanShutter');
-      setCapturedImages((prev) => [...prev, ...compressedList].slice(-2));
+      setCapturedImages((prev) => [...prev, ...compressedList].slice(-3));
       clearResults();
       stopCamera();
     } catch (err) {
@@ -742,6 +823,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     };
     setApiError(null);
     setIdentifyResult(synthesized);
+    setCandidateConfirmed(true);
+    setShowMoreCandidates(false);
     populateProposalFromResult(synthesized);
     void loadCareGuideForIdentity(friendlyName, item.scientificName, item.indoorOutdoor);
   };
@@ -755,7 +838,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             img.mimeType === 'image/png' ||
             img.mimeType === 'image/webp'),
       )
-      .slice(0, 2);
+      .slice(0, 3);
 
   const formatScanRequestError = (err: unknown): string => {
     if (err instanceof ApiClientError) {
@@ -798,11 +881,30 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
     setAnalyzing(true);
     clearResults();
+    setAnalyzeStage(1);
     setProgressMessage(
       language === 'hi'
-        ? 'फ़ोटो से पौधे और रोशनी की पहचान की जा रही है...'
-        : 'Identifying plant species & background light...',
+        ? '1/3 · फ़ोटो तैयार की जा रही हैं...'
+        : '1/3 · Preparing photos (up to 1024px)...',
     );
+
+    const stage2Timer = window.setTimeout(() => {
+      setAnalyzeStage(2);
+      setProgressMessage(
+        language === 'hi'
+          ? '2/3 · Pl@ntNet और विज़न से पौधे की पहचान की जा रही है...'
+          : '2/3 · Identifying species via Pl@ntNet / Gemini...',
+      );
+    }, 350);
+
+    const stage3Timer = window.setTimeout(() => {
+      setAnalyzeStage(3);
+      setProgressMessage(
+        language === 'hi'
+          ? '3/3 · कैटलॉग मिलान और देखभाल विवरण तैयार किए जा रहे हैं...'
+          : '3/3 · Matching plant catalog & care guide...',
+      );
+    }, 2800);
 
     try {
       const headers = await getSupabaseAuthHeaders();
@@ -810,53 +912,45 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         method: 'POST',
         headers,
         timeoutMs: 40_000,
-        slowThresholdMs: 4_000,
+        slowThresholdMs: 4_500,
         onSlowNotice: () => {
           setRetryingNotice(true);
           setProgressMessage(
             language === 'hi'
-              ? 'Google का AI अभी व्यस्त है। पुनः प्रयास किया जा रहा है...'
-              : "Google's AI is busy right now. Retrying...",
+              ? 'पहचान सेवा अभी व्यस्त है। बैकअप जांच जारी है...'
+              : 'Identification service is busy — checking fallback provider...',
           );
         },
         body: JSON.stringify({
-          images: uploadable.map((img) => ({ base64: img.base64, mimeType: img.mimeType })),
+          images: uploadable.map((img) => ({
+            base64: img.base64,
+            mimeType: img.mimeType,
+            organ: img.organ || 'auto',
+          })),
+          organs: uploadable.map((img) => img.organ || 'auto'),
           language,
           skipCareEnrichment: true,
         }),
       });
 
-      // IDENTIFY FIRST: render identified plant & "Where in your home is it?" immediately
+      // NEVER auto-create silently: always show candidate cards & explicit Confirm button.
+      // Preselect top candidate ONLY if server margin rule passed (score >= 0.75 & lead >= 0.2).
       setIdentifyResult(res);
+      setCandidateConfirmed(false);
+      setShowMoreCandidates(false);
+      setSelectedCandidateIdx(
+        typeof res.preselectedCandidateIndex === 'number' ? res.preselectedCandidateIndex : null,
+      );
       populateProposalFromResult(res);
-      if (res.isPlantDetected && res.identified) {
+
+      if (res.diagnostic) {
+        setScanDiagnostics((prev) => [res.diagnostic!, ...prev.filter((d) => d.id !== res.diagnostic!.id)].slice(0, 10));
+      }
+
+      if (res.isPlantDetected && (res.candidates?.length || 0) > 0 && !res.bothProvidersFailed) {
         play('scanSuccess');
       } else {
         play('toast');
-      }
-
-      // EXPLAIN / RESEARCH LATER: run care enrichment + AI care guide asynchronously in the background
-      if (res.isPlantDetected && res.identified) {
-        const guideTarget =
-          (res.commonName && res.commonName !== 'Unknown plant' ? res.commonName : '') ||
-          res.plant_name ||
-          '';
-        if (guideTarget) {
-          void loadCareGuideForIdentity(
-            guideTarget,
-            res.scientificName,
-            res.backgroundHints?.suggestedRoom || res.suggestedLocation,
-          );
-        }
-        if (res.dataSourceTier !== 'estimated_defaults') {
-          const queryTerm =
-            res.scientificName && res.scientificName !== 'Species undetermined'
-              ? res.scientificName
-              : res.commonName;
-          if (queryTerm && queryTerm !== 'Unknown plant') {
-            runBackgroundCareResearch(queryTerm);
-          }
-        }
       }
 
       // Save uncertain/non-plant scan non-blockingly so user can report wrong result cleanly
@@ -869,7 +963,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
           confidence: res.confidence,
           backgroundEnvironment: res.backgroundHints?.detectedEnvironment,
           suggestedLocation: res.suggestedLocation,
-          explanation: res.explanation || 'Low-confidence visual scan.',
+          explanation: res.explanation || 'Candidate review required.',
           photo: uploadable[0] ? { mimeType: uploadable[0].mimeType, base64: uploadable[0].base64 } : undefined,
         })
           .then((savedScan) => setActiveScanId(savedScan.scanId))
@@ -881,8 +975,14 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       const friendlyMsg = formatScanRequestError(err);
       console.error('[IdentifyPlantView] Identify request failed:', code, friendlyMsg);
       setApiError(friendlyMsg);
+      if (debugOpen) {
+        void refreshScanDiagnostics();
+      }
     } finally {
+      window.clearTimeout(stage2Timer);
+      window.clearTimeout(stage3Timer);
       setRetryingNotice(false);
+      setAnalyzeStage(0);
       setProgressMessage('');
       setAnalyzing(false);
     }
@@ -948,12 +1048,17 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         researchSources,
       };
       setIdentifyResult(promoted);
+      setCandidateConfirmed(true);
+      setShowMoreCandidates(false);
       populateProposalFromResult(promoted);
       void loadCareGuideForIdentity(
         promoted.commonName,
         promoted.scientificName,
         promoted.suggestedLocation,
       );
+      if (promoted.scientificName && promoted.scientificName !== 'Species undetermined') {
+        runBackgroundCareResearch(promoted.scientificName);
+      }
     } finally {
       setPickingCandidate(null);
     }
@@ -984,6 +1089,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       sourceBadge: identifyResult.sourceBadge || 'Estimated, please review',
     };
     setIdentifyResult(promoted);
+    setCandidateConfirmed(true);
     populateProposalFromResult(promoted);
     void loadCareGuideForIdentity(
       customName,
@@ -1302,6 +1408,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         researchSources: item.researchSources,
       };
       setIdentifyResult(synthesized);
+      setCandidateConfirmed(true);
       populateProposalFromResult(synthesized);
       void loadCareGuideForIdentity(
         item.commonName,
@@ -1334,6 +1441,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       (p) =>
         p.commonName.toLowerCase().includes(q) ||
         p.scientificName.toLowerCase().includes(q) ||
+        (p.hindiName || '').toLowerCase().includes(q) ||
         (p.category || '').toLowerCase().includes(q),
     ).slice(0, 12);
   }, [pickerSearch]);
@@ -1341,7 +1449,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   const showFallbackPlantPicker = Boolean(
     mode === 'identify' &&
       !confirmedSummary &&
+      !candidateConfirmed &&
       (apiError ||
+        showMoreCandidates ||
+        Boolean(identifyResult?.bothProvidersFailed) ||
         (identifyResult &&
           !identifyResult.identified &&
           identifyResult.dataSourceTier === 'estimated_defaults')),
@@ -1607,36 +1718,79 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
           </div>
         )}
 
+        {/* Photo Tips Banner for Reliable Scans */}
+        {mode === 'identify' && !confirmedSummary && (
+          <div className="rounded-2xl border border-[#DED7C6] dark:border-[#2A3830] bg-[#F7F3E8] dark:bg-[#111714] p-3.5 space-y-1.5">
+            <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+              {language === 'hi' ? 'सटीक पहचान के लिए फ़ोटो सुझाव:' : 'Photo tips for accurate identification:'}
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#526057] dark:text-[#B9C5BD]">
+              {(language === 'hi' ? PHOTO_TIPS_HI : PHOTO_TIPS_EN).map((tip, idx) => (
+                <li key={idx}>{tip}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {capturedImages.length > 0 && !cameraActive && (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {capturedImages.map((img, idx) => (
                 <div
                   key={idx}
-                  className="relative rounded-2xl overflow-hidden border border-[#E4DDD0] dark:border-[#2A3830] aspect-[4/3] bg-[#F3EFE6] dark:bg-[#111714]"
+                  className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-2 space-y-2"
                 >
-                  <PlantImage
-                    userPhotoUrl={img.dataUrl}
-                    alt={`Plant capture ${idx + 1}`}
-                    lazy={false}
-                    aspectClassName="aspect-[4/3]"
-                    className="w-full h-full"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Remove captured photo"
-                    onClick={() => {
-                      setCapturedImages((prev) => prev.filter((_, i) => i !== idx));
-                      clearResults();
-                    }}
-                    className="absolute top-1.5 right-1.5 min-h-[44px] min-w-[44px] rounded-xl bg-black/70 text-white flex items-center justify-center"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                  {img.bytes && (
-                    <span className="absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-mono-tabular text-[#FAF8F3]">
-                      {Math.max(1, Math.round(img.bytes / 1024))} KB
-                    </span>
+                  <div className="relative rounded-xl overflow-hidden aspect-[4/3] bg-[#F3EFE6] dark:bg-[#111714]">
+                    <PlantImage
+                      userPhotoUrl={img.dataUrl}
+                      alt={`Plant capture ${idx + 1}`}
+                      lazy={false}
+                      aspectClassName="aspect-[4/3]"
+                      className="w-full h-full"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Remove captured photo"
+                      onClick={() => {
+                        setCapturedImages((prev) => prev.filter((_, i) => i !== idx));
+                        clearResults();
+                      }}
+                      className="absolute top-1.5 right-1.5 min-h-[44px] min-w-[44px] rounded-xl bg-black/70 text-white flex items-center justify-center"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                    {img.bytes && (
+                      <span className="absolute bottom-2 left-2 rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-mono-tabular text-[#FAF8F3]">
+                        {Math.max(1, Math.round(img.bytes / 1024))} KB
+                      </span>
+                    )}
+                  </div>
+                  {mode === 'identify' && (
+                    <div>
+                      <label
+                        htmlFor={`scan-organ-select-${idx}`}
+                        className="block text-[10px] font-semibold uppercase tracking-wide text-[#526057] dark:text-[#9BB39E] mb-1"
+                      >
+                        {language === 'hi' ? `फ़ोटो #${idx + 1} का भाग` : `Photo #${idx + 1} part`}
+                      </label>
+                      <select
+                        id={`scan-organ-select-${idx}`}
+                        value={img.organ}
+                        onChange={(e) => {
+                          const nextOrgan = e.target.value as PlantScanOrgan;
+                          setCapturedImages((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, organ: nextOrgan } : item)),
+                          );
+                        }}
+                        className="w-full rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-2.5 py-2 text-xs text-[#1D2923] dark:text-[#F3EFE6] min-h-[44px]"
+                      >
+                        {ORGAN_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {language === 'hi' ? opt.labelHi : opt.labelEn}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   )}
                 </div>
               ))}
@@ -1649,7 +1803,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                     type="button"
                     disabled={analyzing}
                     onClick={() => void (mode === 'identify' ? handleIdentify() : handleDiagnose())}
-                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold text-[#FAF8F3] min-h-[44px] disabled:opacity-60 ${
+                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-semibold text-[#FAF8F3] min-h-[48px] disabled:opacity-60 ${
                       mode === 'identify'
                         ? 'bg-[#1F4E3D] hover:bg-[#173B2E]'
                         : 'bg-[#8B4D35] hover:bg-[#6E3C29]'
@@ -1674,14 +1828,18 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   </button>
                 )}
 
-                {capturedImages.length < 2 && (
+                {capturedImages.length < 3 && (
                   <button
                     type="button"
                     onClick={() => void handleOpenCamera()}
-                    className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-4 py-2.5 text-sm font-medium min-h-[44px]"
+                    className="inline-flex items-center gap-2 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] px-4 py-2.5 text-sm font-medium min-h-[48px]"
                   >
                     <Camera className="w-4 h-4" />
-                    <span>Add Angle ({capturedImages.length}/2)</span>
+                    <span>
+                      {language === 'hi'
+                        ? `और एंगल जोड़ें (${capturedImages.length}/3)`
+                        : `Add Photo (${capturedImages.length}/3)`}
+                    </span>
                   </button>
                 )}
 
@@ -1691,7 +1849,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                     setCapturedImages([]);
                     clearResults();
                   }}
-                  className="inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm text-[#526057] dark:text-[#B9C5BD] min-h-[44px]"
+                  className="inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm text-[#526057] dark:text-[#B9C5BD] min-h-[48px]"
                 >
                   <span>{t('identify.cancel')}</span>
                 </button>
@@ -1699,7 +1857,9 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
               {totalCompressedKb > 0 && (
                 <p className="text-xs font-mono-tabular text-[#526057] dark:text-[#9BB39E]">
-                  Compressed payload: {totalCompressedKb} KB
+                  {language === 'hi'
+                    ? `कम्प्रेस्ड आकार: ${totalCompressedKb} KB (${capturedImages.length}/3)`
+                    : `Compressed payload: ${totalCompressedKb} KB (${capturedImages.length}/3)`}
                 </p>
               )}
             </div>
@@ -1708,23 +1868,58 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
 
         {analyzing && (
           <div
-            className={`rounded-xl border p-4 flex items-center justify-between gap-3 text-sm ${
+            role="status"
+            aria-live="polite"
+            className={`rounded-xl border p-4 space-y-2.5 text-sm ${
               retryingNotice
                 ? 'border-[#D97706]/40 bg-[#FEF6E7] dark:bg-[#2F2515] text-[#8F530B] dark:text-[#F3C677]'
                 : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] text-[#1D2923] dark:text-[#F3EFE6]'
             }`}
           >
-            <div className="flex items-center gap-3">
-              <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-              <span>
-                {progressMessage ||
-                  (mode === 'identify' ? t('identify.analyzing') : t('identify.diagnosing'))}
-              </span>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                <span className="font-medium">
+                  {progressMessage ||
+                    (mode === 'identify' ? t('identify.analyzing') : t('identify.diagnosing'))}
+                </span>
+              </div>
+              {retryingNotice && (
+                <span className="text-[11px] font-medium shrink-0">
+                  {language === 'hi' ? 'बैकअप जांच' : 'Checking fallback'}
+                </span>
+              )}
             </div>
-            {retryingNotice && (
-              <span className="text-[11px] font-medium shrink-0">
-                {language === 'hi' ? 'स्वचालित पुनः प्रयास' : 'Auto-retrying'}
-              </span>
+            {mode === 'identify' && analyzeStage > 0 && (
+              <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                {[
+                  {
+                    step: 1,
+                    label: language === 'hi' ? 'फ़ोटो तैयार' : 'Prepare photos',
+                  },
+                  {
+                    step: 2,
+                    label: language === 'hi' ? 'प्रजाति पहचान' : 'Identify species',
+                  },
+                  {
+                    step: 3,
+                    label: language === 'hi' ? 'कैटलॉग व देखभाल' : 'Catalog & care',
+                  },
+                ].map((st) => (
+                  <div
+                    key={st.step}
+                    className={`rounded-lg px-2 py-1 text-center font-medium ${
+                      analyzeStage > st.step
+                        ? 'bg-[#E4EAD9] dark:bg-[#223028] text-[#123524] dark:text-[#A9CBB2]'
+                        : analyzeStage === st.step
+                        ? 'bg-[#123524] text-[#F7F3E8]'
+                        : 'bg-white/70 dark:bg-[#1A231E] text-[#6B7A71]'
+                    }`}
+                  >
+                    {st.label}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -1748,20 +1943,23 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
           </div>
         )}
 
-        {/* Calm Plant List Picker Fallback when AI Identify is busy/unavailable */}
+        {/* Calm "Search the plant list by name" Fallback when both providers fail or user clicks "Not my plant?" */}
         {showFallbackPlantPicker && (
-          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3">
+          <div
+            data-testid="search-plant-list-fallback"
+            className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
                   {language === 'hi'
-                    ? 'या सूची से अपना पौधा तुरंत चुनें'
-                    : 'Or pick your plant from our catalog right now'}
+                    ? 'नाम से पौधों की सूची खोजें'
+                    : 'Search the plant list by name'}
                 </p>
                 <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
                   {language === 'hi'
-                    ? 'AI व्यस्त होने पर भी आप तुरंत देखभाल और स्थान चुन सकते हैं।'
-                    : 'Jump straight to choosing where it sits in your home — no waiting required.'}
+                    ? 'अपना पौधा चुनकर सीधे घर में स्थान और देखभाल शेड्यूल सेट करें।'
+                    : 'Pick your plant directly and continue to choosing where it sits in your home.'}
                 </p>
               </div>
               {capturedImages.some((img) => Boolean(img.base64)) && (
@@ -1934,32 +2132,40 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         </section>
       )}
 
-      {/* IDENTIFY: Low Confidence / Fallback -> Top 3 Candidates + Direct Edit & Save */}
-      {identifyResult && identifyResult.isPlantDetected && !identifyResult.identified && !confirmedSummary && (
-        <section className="rounded-3xl border border-[#D97706]/40 bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4 sm:space-y-5">
+      {/* IDENTIFY: Candidate Review & Explicit Confirmation (NEVER auto-creates silently) */}
+      {identifyResult && identifyResult.isPlantDetected && !candidateConfirmed && !confirmedSummary && (
+        <section
+          data-testid="identify-candidate-review"
+          className="rounded-3xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-4 sm:space-y-5"
+        >
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5 text-[#D97706]">
-              <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h2 className="font-display text-xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
-                {t('identify.uncertainTitle')}
-              </h2>
-              {identifyResult.sourceBadge && (
-                <span className="rounded-md border border-[#D97706]/40 bg-[#FEF6E7] dark:bg-[#2F2515] px-2 py-0.5 text-[11px] font-semibold text-[#8F530B] dark:text-[#F3C677]">
-                  {identifyResult.sourceBadge}
-                </span>
-              )}
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                  {identifyResult.bothProvidersFailed
+                    ? language === 'hi'
+                      ? 'ऑटो पहचान विफल — नाम से खोजें'
+                      : 'Could not identify automatically'
+                    : language === 'hi'
+                    ? 'सही पौधा चुनें और पुष्टि करें'
+                    : 'Choose the matching plant & confirm'}
+                </h2>
+                {(identifyResult.providerUsed === 'plantnet' ||
+                  identifyResult.attribution?.provider === 'plantnet') && (
+                  <PlantNetCreditBadge language={language} />
+                )}
+              </div>
+              <p className="text-sm text-[#526057] dark:text-[#B9C5BD]">
+                {identifyResult.explanation ||
+                  (language === 'hi'
+                    ? 'नीचे दिए गए संभावित पौधों में से अपना पौधा चुनें और पुष्टि करें।'
+                    : 'Tap the best matching plant below and confirm before setting its spot in your home.')}
+              </p>
             </div>
-            <span className="rounded-md border border-[#E4DDD0] dark:border-[#2A3830] px-2.5 py-1 text-xs font-mono-tabular text-[#526057] dark:text-[#B9C5BD]">
-              Confidence {Math.round(identifyResult.confidence * 100)}%
-            </span>
           </div>
 
-          <p className="text-sm text-[#526057] dark:text-[#B9C5BD]">
-            {identifyResult.explanation || t('identify.uncertainDesc')}
-          </p>
-
           {identifyResult.upstreamError?.message && (
-            <div className="rounded-xl border border-[#D97706]/30 bg-[#FEF6E7] dark:bg-[#2F2515] px-3 py-2 text-xs text-[#8F530B] dark:text-[#F3C677] flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-xl border border-[#D97706]/30 bg-[#FEF6E7] dark:bg-[#2F2515] px-3.5 py-2.5 text-xs text-[#8F530B] dark:text-[#F3C677] flex flex-wrap items-center justify-between gap-2">
               <span>{sanitizeClientErrorMessage(identifyResult.upstreamError.message)}</span>
               {capturedImages.some((img) => Boolean(img.base64)) && (
                 <button
@@ -1973,126 +2179,209 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             </div>
           )}
 
-          {(identifyResult.candidates || identifyResult.alternatives).length > 0 && (
-            <div className="space-y-2.5">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#1D2923] dark:text-[#F3EFE6]">
-                {t('identify.alternatives')}
-              </h3>
-              <div className="grid sm:grid-cols-3 gap-3">
-                {(identifyResult.candidates && identifyResult.candidates.length > 0
-                  ? identifyResult.candidates
-                  : identifyResult.alternatives.map((a) => ({
-                      commonName: a.commonName,
-                      scientificName: a.scientificName,
-                      confidence: a.confidence ?? identifyResult.confidence,
-                      reason: a.reason,
-                    }))
-                )
-                  .slice(0, 3)
-                  .map((cand, i) => {
-                    const busy = pickingCandidate === (cand.scientificName || cand.commonName);
-                    const friendlyCandName = getDisplayCommonName(
-                      cand.commonName,
-                      cand.scientificName,
-                      language,
-                    );
-                    return (
-                      <div
-                        key={i}
-                        role="button"
-                        tabIndex={pickingCandidate ? -1 : 0}
-                        aria-disabled={Boolean(pickingCandidate)}
+          {(() => {
+            const allCandidates: PlantIdentificationCandidate[] =
+              identifyResult.candidates && identifyResult.candidates.length > 0
+                ? identifyResult.candidates
+                : identifyResult.alternatives.map((a) => ({
+                    commonName: a.commonName,
+                    scientificName: a.scientificName,
+                    confidence: a.confidence ?? identifyResult.confidence,
+                    score: a.confidence ?? identifyResult.confidence,
+                    reason: a.reason,
+                  }));
+
+            const visibleCandidates = allCandidates.slice(0, showMoreCandidates ? 5 : 3);
+            const selectedCandidate =
+              selectedCandidateIdx !== null ? allCandidates[selectedCandidateIdx] ?? null : null;
+
+            return (
+              <>
+                {visibleCandidates.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="grid sm:grid-cols-3 gap-3">
+                      {visibleCandidates.map((cand, i) => {
+                        const score = Number(cand.score ?? cand.confidence ?? 0);
+                        const isVeryLikely =
+                          cand.confidenceLabel === 'Very likely' || score >= 0.75;
+                        const isSelected = selectedCandidateIdx === i;
+                        const friendlyCandName = getDisplayCommonName(
+                          cand.commonName,
+                          cand.scientificName,
+                          language,
+                        );
+                        return (
+                          <button
+                            key={`${cand.scientificName}-${i}`}
+                            type="button"
+                            data-testid={`scan-candidate-card-${i}`}
+                            aria-pressed={isSelected}
+                            onClick={() => setSelectedCandidateIdx(i)}
+                            className={`text-left rounded-2xl border p-3.5 transition-colors space-y-2.5 min-h-[48px] ${
+                              isSelected
+                                ? 'border-[#123524] dark:border-[#9BB39E] bg-[#EBF0EA] dark:bg-[#1E2E25] ring-2 ring-[#123524]/25'
+                                : 'border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] hover:border-[#1F4E3D]'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              <PlantImage
+                                commonName={friendlyCandName}
+                                scientificName={cand.scientificName}
+                                catalogImageUrl={cand.catalogPhotoUrl}
+                                alt={friendlyCandName}
+                                lazy={false}
+                                aspectClassName="aspect-square"
+                                className="w-16 h-16 rounded-xl shrink-0 border border-[#E4DDD0] dark:border-[#2A3830]"
+                              />
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span
+                                    className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                      isVeryLikely
+                                        ? 'bg-[#123524] text-[#F7F3E8]'
+                                        : 'bg-[#FEF6E7] dark:bg-[#2F2515] text-[#8F530B] dark:text-[#F3C677] border border-[#D97706]/30'
+                                    }`}
+                                  >
+                                    {isVeryLikely
+                                      ? language === 'hi'
+                                        ? 'अत्यधिक संभावित'
+                                        : 'Very likely'
+                                      : language === 'hi'
+                                      ? 'संभावित'
+                                      : 'Possible'}
+                                  </span>
+                                  {isSelected && (
+                                    <CheckCircle2 className="w-4 h-4 text-[#123524] dark:text-[#A9CBB2] shrink-0" />
+                                  )}
+                                </div>
+                                <p className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6] leading-snug">
+                                  {friendlyCandName}
+                                </p>
+                                {cand.hindiName && (
+                                  <p className="text-xs font-medium text-[#1F4E3D] dark:text-[#9BB39E]">
+                                    {cand.hindiName}
+                                  </p>
+                                )}
+                                <p className="text-[11px] italic text-[#526057] dark:text-[#B9C5BD] truncate">
+                                  {cand.scientificName}
+                                </p>
+                              </div>
+                            </div>
+                            {cand.reason && (
+                              <p className="text-[11px] text-[#526057] dark:text-[#B9C5BD] line-clamp-2">
+                                {cand.reason}
+                              </p>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <button
+                        type="button"
+                        data-testid="not-my-plant-btn"
+                        onClick={() => setShowMoreCandidates((v) => !v)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-[#DED7C6] dark:border-[#2A3830] bg-white dark:bg-[#111714] px-4 py-2.5 text-xs font-semibold text-[#526057] dark:text-[#B9C5BD] hover:text-[#1D2923] min-h-[48px]"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>
+                          {language === 'hi'
+                            ? showMoreCandidates
+                              ? 'अन्य विकल्प छिपाएँ'
+                              : 'यह मेरा पौधा नहीं है?'
+                            : showMoreCandidates
+                            ? 'Hide extra options'
+                            : 'Not my plant?'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="confirm-candidate-btn"
+                        disabled={!selectedCandidate || Boolean(pickingCandidate)}
                         onClick={() => {
-                          if (!pickingCandidate) void handlePickCandidate(cand);
-                        }}
-                        onKeyDown={(e) => {
-                          if (!pickingCandidate && (e.key === 'Enter' || e.key === ' ')) {
-                            e.preventDefault();
-                            void handlePickCandidate(cand);
+                          if (selectedCandidate) {
+                            void handlePickCandidate(selectedCandidate);
                           }
                         }}
-                        className={`text-left rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 hover:border-[#1F4E3D] transition-colors space-y-1.5 min-h-[44px] cursor-pointer ${
-                          pickingCandidate ? 'opacity-65 pointer-events-none' : ''
-                        }`}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#123524] px-6 py-3 text-sm font-semibold text-[#F7F3E8] hover:bg-[#1B4A33] min-h-[48px] disabled:opacity-50"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-mono-tabular font-semibold text-[#1F4E3D] dark:text-[#9BB39E]">
-                            Candidate #{i + 1} · {Math.round((cand.confidence || 0.4) * 100)}%
-                          </span>
-                        </div>
-                        <p className="text-sm font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
-                          {busy ? 'Loading care profile...' : friendlyCandName}
-                        </p>
-                        <ScientificDetailsToggle
-                          compact
-                          commonName={friendlyCandName}
-                          scientificName={cand.scientificName}
-                          language={language}
-                        />
-                        <p className="text-xs text-[#526057] dark:text-[#B9C5BD]">{cand.reason}</p>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-          )}
+                        {pickingCandidate ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Check className="w-4 h-4" />
+                        )}
+                        <span>
+                          {pickingCandidate
+                            ? language === 'hi'
+                              ? 'विवरण लोड हो रहे हैं...'
+                              : 'Loading care details...'
+                            : selectedCandidate
+                            ? language === 'hi'
+                              ? `पुष्टि करें: ${getDisplayCommonName(
+                                  selectedCandidate.commonName,
+                                  selectedCandidate.scientificName,
+                                  language,
+                                )}`
+                              : `Confirm: ${getDisplayCommonName(
+                                  selectedCandidate.commonName,
+                                  selectedCandidate.scientificName,
+                                  language,
+                                )}`
+                            : language === 'hi'
+                            ? 'ऊपर एक पौधा चुनें'
+                            : 'Select a plant above to confirm'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-          <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3">
-            <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
-              Know this plant? Edit the name &amp; continue with reviewable care defaults (water every 7 days, medium indirect light):
-            </p>
-            <div className="flex flex-wrap gap-2.5">
-              <input
-                type="text"
-                value={editablePlantName}
-                onChange={(e) => setEditablePlantName(e.target.value)}
-                placeholder="Enter plant name to add anyway..."
-                className="w-full sm:flex-1 sm:min-w-[200px] min-w-0 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-sm min-h-[44px]"
-              />
-              <button
-                type="button"
-                onClick={handleEditAndAddAnyway}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#FAF8F3] min-h-[42px]"
-              >
-                <Check className="w-4 h-4" />
-                <span>Edit &amp; Review Care</span>
-              </button>
-            </div>
-          </div>
+                {showMoreCandidates && (
+                  <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-3">
+                    <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                      {language === 'hi'
+                        ? 'या पौधे का नाम स्वयं दर्ज करें:'
+                        : 'Or type your plant name directly to continue:'}
+                    </p>
+                    <div className="flex flex-wrap gap-2.5">
+                      <input
+                        type="text"
+                        value={editablePlantName}
+                        onChange={(e) => setEditablePlantName(e.target.value)}
+                        placeholder={
+                          language === 'hi'
+                            ? 'जैसे तुलसी, मनी प्लांट, गुड़हल...'
+                            : 'e.g. Tulsi, Money Plant, Hibiscus...'
+                        }
+                        className="w-full sm:flex-1 sm:min-w-[200px] min-w-0 rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] px-3 py-2 text-sm min-h-[48px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleEditAndAddAnyway}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#FAF8F3] min-h-[48px]"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>{language === 'hi' ? 'आगे बढ़ें' : 'Continue with name'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {identifyResult.retakeTips && identifyResult.retakeTips.length > 0 && (
             <div className="rounded-2xl bg-[#FAF8F3] dark:bg-[#111714] border border-[#E4DDD0] dark:border-[#2A3830] p-4 space-y-1.5">
-              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">Tips for a clearer scan:</p>
+              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                {language === 'hi' ? 'स्पष्ट स्कैन के लिए सुझाव:' : 'Retake tips:'}
+              </p>
               <ul className="list-disc pl-5 text-xs text-[#526057] dark:text-[#B9C5BD] space-y-1">
                 {identifyResult.retakeTips.map((tip, idx) => (
                   <li key={idx}>{tip}</li>
                 ))}
               </ul>
-            </div>
-          )}
-
-          {identifyResult.researchSources && identifyResult.researchSources.length > 0 && (
-            <div className="border-t border-[#E4DDD0] dark:border-[#2A3830] pt-3 space-y-2">
-              <p className="text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] flex items-center gap-1.5">
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>{language === 'hi' ? 'सत्यापित वेब स्रोत' : 'Verified Web Sources'}</span>
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {identifyResult.researchSources
-                  .filter((src) => src?.url && /^https?:\/\//i.test(src.url))
-                  .slice(0, 4)
-                  .map((src, idx) => (
-                    <a
-                      key={`${src.url}-${idx}`}
-                      href={src.url}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="rounded-lg border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] px-2.5 py-1 text-[11px] text-[#1F4E3D] dark:text-[#9BB39E] hover:underline"
-                    >
-                      {src.publisher}: {src.title.slice(0, 42)}
-                    </a>
-                  ))}
-              </div>
             </div>
           )}
 
@@ -2103,7 +2392,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                 clearResults();
                 void handleOpenCamera();
               }}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[44px]"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#1F4E3D] px-4 py-2.5 text-xs font-semibold text-[#1F4E3D] dark:text-[#D9E5DC] min-h-[48px]"
             >
               <RefreshCw className="w-4 h-4" />
               <span>{t('identify.retake')}</span>
@@ -2112,8 +2401,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         </section>
       )}
 
-      {/* IDENTIFY: High Confidence -> Verified Care + Photo Background Hint + Location Confirmation */}
-      {identifyResult && identifyResult.isPlantDetected && identifyResult.identified && !confirmedSummary && (
+      {/* IDENTIFY: Confirmed Plant -> Verified Care + Photo Background Hint + Where-in-Home -> Schedule */}
+      {identifyResult && identifyResult.isPlantDetected && candidateConfirmed && identifyResult.identified && !confirmedSummary && (
         <section className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-6 space-y-5 sm:space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E4DDD0] dark:border-[#2A3830] pb-4">
             <div className="flex items-start gap-3.5 sm:gap-4 min-w-0 flex-1">
@@ -2140,6 +2429,10 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               />
               <div className="space-y-1 min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
+                  {(identifyResult.providerUsed === 'plantnet' ||
+                    identifyResult.attribution?.provider === 'plantnet') && (
+                    <PlantNetCreditBadge language={language} />
+                  )}
                   {identifyResult.sourceBadge && (
                     <span
                       className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
@@ -2952,6 +3245,82 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               <div className="rounded-2xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-4 space-y-2 animate-pulse">
                 <div className="h-4 w-44 rounded bg-[#E4DDD0] dark:bg-[#2A3830]" />
                 <div className="h-3 w-full rounded bg-[#E4DDD0] dark:bg-[#2A3830]" />
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Collapsible Scan Debug Diagnostics (Last 10 Scans — Zero Image Data) */}
+      <section
+        data-testid="scan-diagnostics-section"
+        className="rounded-3xl border border-[#E4DDD0] dark:border-[#2A3830] bg-white dark:bg-[#1A231E] p-4 sm:p-5 space-y-3"
+      >
+        <button
+          type="button"
+          onClick={() => setDebugOpen((v) => !v)}
+          className="w-full flex items-center justify-between text-left gap-3 min-h-[44px]"
+        >
+          <span className="text-xs font-semibold text-[#526057] dark:text-[#B9C5BD]">
+            {language === 'hi'
+              ? 'स्कैन डायग्नोस्टिक्स (अंतिम 10 स्कैन · कोई फ़ोटो डेटा नहीं)'
+              : 'Scan Debug Diagnostics (last 10 scans · no image data)'}
+          </span>
+          <ChevronDown
+            className={`w-4 h-4 text-[#526057] transition-transform shrink-0 ${debugOpen ? 'rotate-180' : ''}`}
+          />
+        </button>
+
+        {debugOpen && (
+          <div className="space-y-3 pt-2 border-t border-[#E4DDD0] dark:border-[#2A3830]">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] text-[#526057] dark:text-[#9BB39E]">
+                {language === 'hi'
+                  ? 'प्रदाता, HTTP स्थिति, लेटेंसी, फ़ोटो संख्या/आकार, MIME और पार्स स्थिति।'
+                  : 'Provider, HTTP status/category, latency, image count/bytes, MIME types, and parse status.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => void refreshScanDiagnostics()}
+                disabled={debugLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#DED7C6] dark:border-[#2A3830] px-2.5 py-1.5 text-[11px] font-semibold text-[#1D2923] dark:text-[#F3EFE6] min-h-[36px] shrink-0"
+              >
+                <RefreshCw className={`w-3 h-3 ${debugLoading ? 'animate-spin' : ''}`} />
+                <span>{language === 'hi' ? 'ताज़ा करें' : 'Refresh'}</span>
+              </button>
+            </div>
+
+            {scanDiagnostics.length === 0 ? (
+              <p className="text-xs text-[#6B7A71] dark:text-[#9BB39E]">
+                {language === 'hi'
+                  ? 'अभी तक कोई स्कैन डायग्नोस्टिक लॉग नहीं है।'
+                  : 'No scan diagnostics recorded in this session yet.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {scanDiagnostics.slice(0, 10).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-xl border border-[#E4DDD0] dark:border-[#2A3830] bg-[#FAF8F3] dark:bg-[#111714] p-3 text-[11px] font-mono-tabular space-y-1 break-words"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-[#1D2923] dark:text-[#F3EFE6]">
+                        {entry.providerUsed}
+                        {entry.fallbackUsed ? ' (fallback)' : ''} · {entry.httpStatusOrCategory}
+                      </span>
+                      <span className="text-[#526057] dark:text-[#9BB39E]">
+                        {entry.latencyMs}ms · parse:{entry.parsePassed ? 'PASS' : 'FAIL'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[#526057] dark:text-[#B9C5BD]">
+                      <span>imgs:{entry.imageCount}</span>
+                      <span>bytes:{entry.totalBytes}</span>
+                      <span>mime:{entry.mimeTypes.join(',') || 'n/a'}</span>
+                      <span>matches:{entry.candidateCount}</span>
+                      <span>top:{Math.round(entry.topScore * 100)}%</span>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

@@ -358,13 +358,6 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
         }
       }
 
-      if (classified.code === 'NETWORK_ERROR' && modelIdx < modelChain.length - 1) {
-        modelIdx += 1;
-        console.info(
-          `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=timeout_or_network`,
-        );
-      }
-
       // Never retry non-retryable errors (400, 401, 403, terminal 404, safety blocks)
       if (!classified.retryable || attempt >= maxRetries) {
         console.warn(

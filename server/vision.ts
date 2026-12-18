@@ -567,7 +567,7 @@ export async function identifyPlantWithVision(params: {
   language: string;
   environmentHint?: string;
 }): Promise<NormalizedIdentification> {
-  const cappedImages = params.images.slice(0, 3);
+  const cappedImages = params.images.slice(0, 2);
   const hashKey = computeImagesHashKey(cappedImages, params.language);
   const cached = imageIdentificationCache.get(hashKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -621,9 +621,13 @@ export async function identifyPlantWithVision(params: {
   const visionCall = await callGemini({
     step: '3a_vision_identify',
     mode: 'multimodal',
-    maxRetries: 2,
-    deadlineMs: 24_000,
-    perAttemptTimeoutMs: 15_000,
+    maxRetries: 1,
+    perAttemptTimeoutMs: 30_000,
+    deadlineMs: 65_000,
+    thinkingLevelByModel: {
+      'gemini-4-hydrogen': 'low',
+      'gemini-3.5-flash-lite': 'minimal',
+    },
     contents: [{ role: 'user', parts }],
     config: {
       systemInstruction,
@@ -647,8 +651,12 @@ export async function identifyPlantWithVision(params: {
         step: '3a_vision_json_repair',
         mode: 'multimodal',
         maxRetries: 1,
-        deadlineMs: 7_000,
-        perAttemptTimeoutMs: 7_000,
+        deadlineMs: 12_000,
+        perAttemptTimeoutMs: 10_000,
+        thinkingLevelByModel: {
+          'gemini-4-hydrogen': 'low',
+          'gemini-3.5-flash-lite': 'minimal',
+        },
         contents: `Return ONLY valid JSON matching the plant identification schema.\nError: ${failureReason}\nBroken JSON:\n${brokenText.slice(0, 3500)}`,
         config: {
           responseMimeType: 'application/json',
@@ -771,6 +779,10 @@ export async function explainPlantCareAndBackgroundWithGemini(params: {
       maxRetries: 1,
       deadlineMs: 12_000,
       perAttemptTimeoutMs: 10_000,
+      thinkingLevelByModel: {
+        'gemini-4-hydrogen': 'low',
+        'gemini-3.5-flash-lite': 'minimal',
+      },
       contents: [{ role: 'user', parts }],
       config: {
         responseMimeType: 'application/json',

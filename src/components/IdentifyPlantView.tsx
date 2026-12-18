@@ -36,7 +36,17 @@ import {
   getLocalTodayYYYYMMDD,
   getSupabaseAuthHeaders,
 } from '../lib/supabase';
-import { captureVideoFrame, compressImageFile, type CompressedImage } from '../lib/imageUtils';
+import {
+  captureVideoFrame,
+  clearCapturedPhotosFromSession,
+  compressImageFile,
+  DEFAULT_JPEG_QUALITY,
+  loadCapturedPhotosFromSession,
+  MAX_OUTPUT_DIMENSION,
+  MAX_SCAN_PHOTOS,
+  saveCapturedPhotosToSession,
+  type PersistedScanPhoto,
+} from '../lib/imageUtils';
 import { ExplainSimplyButton } from './ExplainSimplyButton';
 import { AiCareGuideCard } from './AiCareGuideCard';
 import { PlantImage } from './PlantImage';
@@ -64,7 +74,23 @@ import type {
 } from '../types';
 
 type CameraMode = 'identify' | 'diagnose';
-type CapturedScanPhoto = CompressedImage & { organ: PlantScanOrgan };
+type CapturedScanPhoto = PersistedScanPhoto;
+
+export function detectInAppBrowser(userAgent?: string): string | null {
+  const ua = userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  if (!ua) return null;
+  if (/Instagram/i.test(ua)) return 'Instagram';
+  if (/FBAN|FBAV|FB_IAB/i.test(ua)) return 'Facebook';
+  if (/WhatsApp/i.test(ua)) return 'WhatsApp';
+  if (/Line\//i.test(ua)) return 'LINE';
+  if (/MicroMessenger/i.test(ua)) return 'WeChat';
+  if (/Snapchat/i.test(ua)) return 'Snapchat';
+  if (/TikTok|BytedanceWebview/i.test(ua)) return 'TikTok';
+  if (/LinkedInApp/i.test(ua)) return 'LinkedIn';
+  if (/Twitter/i.test(ua)) return 'X / Twitter';
+  if (/;\s*wv\)/i.test(ua)) return 'an in-app browser';
+  return null;
+}
 
 const ORGAN_OPTIONS: Array<{ value: PlantScanOrgan; labelEn: string; labelHi: string }> = [
   { value: 'auto', labelEn: 'Auto / Whole plant', labelHi: 'ऑटो / पूरा पौधा' },
@@ -75,13 +101,13 @@ const ORGAN_OPTIONS: Array<{ value: PlantScanOrgan; labelEn: string; labelHi: st
 ];
 
 const PHOTO_TIPS_EN = [
-  'Add up to 3 photos: whole plant, a sharp leaf close-up, and a flower or fruit if visible.',
+  'Add up to 2 photos: whole plant plus a sharp close-up of leaves or flowers.',
   'Shoot in bright, natural daylight with a clear background.',
   'Photograph the real plant — avoid taking photos of screens or printed images.',
 ];
 
 const PHOTO_TIPS_HI = [
-  'अधिकतम 3 फ़ोटो लें: पूरा पौधा, पत्ती का स्पष्ट क्लोज़-अप, और यदि हो तो फूल या फल।',
+  'अधिकतम 2 फ़ोटो लें: पूरा पौधा और पत्तियों या फूल का स्पष्ट क्लोज़-अप।',
   'प्राकृतिक दिन की रोशनी में स्पष्ट पृष्ठभूमि के साथ फ़ोटो लें।',
   'सीधे असली पौधे की फ़ोटो लें — मोबाइल या कंप्यूटर स्क्रीन की फ़ोटो न लें।',
 ];
@@ -270,17 +296,23 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mode, setMode] = useState<CameraMode>('identify');
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const inAppBrowserName = useMemo(() => detectInAppBrowser(), []);
 
-  const [capturedImages, setCapturedImages] = useState<CapturedScanPhoto[]>([]);
+  const [capturedImages, setCapturedImages] = useState<CapturedScanPhoto[]>(() =>
+    loadCapturedPhotosFromSession(),
+  );
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeStage, setAnalyzeStage] = useState<0 | 1 | 2 | 3>(0);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [progressMessage, setProgressMessage] = useState('');
   const [retryingNotice, setRetryingNotice] = useState(false);
+  const [serverWakingNotice, setServerWakingNotice] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
   // Independent non-blocking background research state (never blocks placement step)
@@ -368,6 +400,31 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     }
     setCameraActive(false);
   };
+
+  useEffect(() => {
+    saveCapturedPhotosToSession(capturedImages);
+  }, [capturedImages]);
+
+  useEffect(() => {
+    let active = true;
+    const slowTimer = window.setTimeout(() => {
+      if (active) setServerWakingNotice(true);
+    }, 2_500);
+    fetch('/api/health', { cache: 'no-store' })
+      .then(() => {
+        if (active) setServerWakingNotice(false);
+      })
+      .catch(() => {
+        // Keep quiet on offline; scan handler displays offline notice
+      })
+      .finally(() => {
+        window.clearTimeout(slowTimer);
+      });
+    return () => {
+      active = false;
+      window.clearTimeout(slowTimer);
+    };
+  }, []);
 
   useEffect(() => {
     return () => stopCamera();
@@ -483,7 +540,11 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: targetFacing } },
+          video: {
+            facingMode: { ideal: targetFacing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
           audio: false,
         });
       } catch (constraintErr) {
@@ -527,12 +588,15 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       return;
     }
     try {
-      const frame = captureVideoFrame(videoRef.current, 1024, 0.8);
+      const frame = captureVideoFrame(videoRef.current, MAX_OUTPUT_DIMENSION, DEFAULT_JPEG_QUALITY);
       if (!frame.base64 || frame.base64.length < 16 || !frame.mimeType) {
         throw new Error('Captured camera frame was empty.');
       }
       play('scanShutter');
-      setCapturedImages((prev) => [...prev, { ...frame, organ: 'auto' as PlantScanOrgan }].slice(-3));
+      const photoId = `cam-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setCapturedImages((prev) =>
+        [...prev, { ...frame, id: photoId, organ: 'auto' as PlantScanOrgan }].slice(-MAX_SCAN_PHOTOS),
+      );
       clearResults();
       stopCamera();
     } catch (err) {
@@ -544,18 +608,19 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).slice(0, 3);
+    const files = Array.from(e.target.files || []).slice(0, MAX_SCAN_PHOTOS);
     if (files.length === 0) return;
     setCameraError(null);
     setApiError(null);
     try {
       const compressedList: CapturedScanPhoto[] = [];
       for (const file of files) {
-        const compressed = await compressImageFile(file, 1024, 0.8);
-        compressedList.push({ ...compressed, organ: 'auto' });
+        const compressed = await compressImageFile(file, MAX_OUTPUT_DIMENSION, DEFAULT_JPEG_QUALITY);
+        const photoId = `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        compressedList.push({ ...compressed, id: photoId, organ: 'auto' });
       }
       play('scanShutter');
-      setCapturedImages((prev) => [...prev, ...compressedList].slice(-3));
+      setCapturedImages((prev) => [...prev, ...compressedList].slice(-MAX_SCAN_PHOTOS));
       clearResults();
       stopCamera();
     } catch (err) {
@@ -838,19 +903,46 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             img.mimeType === 'image/png' ||
             img.mimeType === 'image/webp'),
       )
-      .slice(0, 3);
+      .slice(0, MAX_SCAN_PHOTOS);
 
   const formatScanRequestError = (err: unknown): string => {
+    const isHi = language === 'hi';
     if (err instanceof ApiClientError) {
-      if (err.code === 'NETWORK_ERROR') {
-        return language === 'hi'
-          ? 'नेटवर्क कनेक्शन टूट गया। कृपया इंटरनेट जांचें और फिर से स्कैन करें।'
-          : 'Network error while contacting the plant scanner. Check your connection and try again.';
+      const code = (err.code || '').toUpperCase();
+      if (code === 'SERVICE_BUSY' || err.status === 503) {
+        return isHi
+          ? 'पौधा पहचान सेवा अभी व्यस्त है। कुछ सेकंड बाद पुनः प्रयास करें या नीचे नाम से पौधा खोजें।'
+          : 'The plant identification service is busy right now. Try again in a moment, or search the plant list by name below.';
       }
-      if (err.code === 'TIMEOUT') {
-        return language === 'hi'
-          ? 'पौधा स्कैन करने में अधिक समय लगा। कृपया स्पष्ट फ़ोटो के साथ पुनः प्रयास करें।'
-          : 'Plant scan timed out. Please try again with a clear, well-lit photo.';
+      if (code === 'TIMEOUT' || err.status === 408 || err.status === 504) {
+        return isHi
+          ? 'स्कैन में उम्मीद से अधिक समय लगा और टाइमआउट हो गया। एक स्पष्ट फ़ोटो से दोबारा कोशिश करें या नाम से खोजें।'
+          : 'The scan timed out before finishing. Try again with 1 clear photo, or search the plant list by name below.';
+      }
+      if (code === 'NETWORK_ERROR' || err.status === 0) {
+        return isHi
+          ? 'नेटवर्क कनेक्शन अस्थिर होने के कारण स्कैन पूरा नहीं हो सका। इंटरनेट जांचकर फिर प्रयास करें या नाम से खोजें।'
+          : 'Network error while uploading your photo. Check your signal and try again, or search the plant list by name below.';
+      }
+      if (code === 'RATE_LIMITED' || code === 'SCAN_DAILY_QUOTA_EXCEEDED' || err.status === 429) {
+        return isHi
+          ? 'अभी स्कैन कोटा सीमा पूरी हो गई है। थोड़ी देर बाद प्रयास करें या नीचे नाम से पौधा खोजें।'
+          : 'Scan quota limit reached for now. Please wait a moment and retry, or search the plant list by name below.';
+      }
+      if (code === 'GEMINI_KEY_MISSING_OR_INVALID' || code === 'MODEL_OR_REQUEST_INVALID') {
+        return isHi
+          ? 'सर्वर के AI मॉडल या API कुंजी में समस्या है। आप अभी भी नीचे नाम से पौधा खोज सकते हैं।'
+          : 'There is an AI key or model issue on the server right now. You can still search the plant list by name below.';
+      }
+      if (
+        code === 'INVALID_IMAGE_UPLOAD' ||
+        code === 'PAYLOAD_TOO_LARGE' ||
+        code === 'SAFETY_BLOCKED' ||
+        err.status === 413
+      ) {
+        return isHi
+          ? 'यह फ़ोटो प्रोसेस नहीं हो सकी (आकार या फ़ॉर्मेट समस्या)। कृपया स्पष्ट JPEG फ़ोटो लें या नाम से खोजें।'
+          : 'There was an issue with this photo (size or format). Try taking 1 clear JPEG photo or search the plant list by name.';
       }
       return sanitizeClientErrorMessage(err.message, FRIENDLY_AI_BUSY_TEXT);
     }
@@ -882,43 +974,58 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
     setAnalyzing(true);
     clearResults();
     setAnalyzeStage(1);
+    setUploadProgress(18);
     setProgressMessage(
       language === 'hi'
-        ? '1/3 · फ़ोटो तैयार की जा रही हैं...'
-        : '1/3 · Preparing photos (up to 1024px)...',
+        ? '1/3 · फ़ोटो अपलोड के लिए तैयार की जा रही हैं...'
+        : '1/3 · Preparing compressed photos (<= 1024px)...',
     );
 
     const stage2Timer = window.setTimeout(() => {
       setAnalyzeStage(2);
+      setUploadProgress(52);
       setProgressMessage(
         language === 'hi'
-          ? '2/3 · Pl@ntNet और विज़न से पौधे की पहचान की जा रही है...'
-          : '2/3 · Identifying species via Pl@ntNet / Gemini...',
+          ? '2/3 · पौधे की पहचान की जा रही है...'
+          : '2/3 · Uploading & identifying species...',
       );
-    }, 350);
+    }, 450);
 
     const stage3Timer = window.setTimeout(() => {
       setAnalyzeStage(3);
+      setUploadProgress(80);
       setProgressMessage(
         language === 'hi'
           ? '3/3 · कैटलॉग मिलान और देखभाल विवरण तैयार किए जा रहे हैं...'
           : '3/3 · Matching plant catalog & care guide...',
       );
-    }, 2800);
+    }, 3200);
 
     try {
       const headers = await getSupabaseAuthHeaders();
       const res = await apiFetchJson<PlantIdentificationResult>('/api/ai/identify', {
         method: 'POST',
         headers,
-        timeoutMs: 40_000,
-        slowThresholdMs: 4_500,
-        onSlowNotice: () => {
+        timeoutMs: 45_000,
+        slowThresholdMs: 5_000,
+        retryOnNetworkError: true,
+        onNetworkRetry: () => {
           setRetryingNotice(true);
+          setUploadProgress(40);
           setProgressMessage(
             language === 'hi'
-              ? 'पहचान सेवा अभी व्यस्त है। बैकअप जांच जारी है...'
-              : 'Identification service is busy — checking fallback provider...',
+              ? 'नेटवर्क में हल्की रुकावट आई — एक बार फिर अपलोड किया जा रहा है...'
+              : 'Network hiccup — retrying upload once...',
+          );
+        },
+        onSlowNotice: () => {
+          setRetryingNotice(true);
+          setServerWakingNotice(true);
+          setUploadProgress((p) => Math.max(p, 88));
+          setProgressMessage(
+            language === 'hi'
+              ? 'सर्वर शुरू हो रहा है या बैकअप मॉडल जांच रहा है — इसमें थोड़ा समय लग सकता है...'
+              : 'Waking up the server or checking backup model — this can take a minute...',
           );
         },
         body: JSON.stringify({
@@ -932,6 +1039,9 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
           skipCareEnrichment: true,
         }),
       });
+
+      setUploadProgress(100);
+      setServerWakingNotice(false);
 
       // NEVER auto-create silently: always show candidate cards & explicit Confirm button.
       // Preselect top candidate ONLY if server margin rule passed (score >= 0.75 & lead >= 0.2).
@@ -983,6 +1093,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       window.clearTimeout(stage3Timer);
       setRetryingNotice(false);
       setAnalyzeStage(0);
+      setUploadProgress(0);
       setProgressMessage('');
       setAnalyzing(false);
     }
@@ -1196,6 +1307,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       });
 
       setActiveScanId(created.scanId);
+      clearCapturedPhotosFromSession();
       setConfirmedSummary({
         plantId: created.plantId,
         scanId: created.scanId,
@@ -1244,14 +1356,23 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       const diag = await apiFetchJson<PlantDiagnosisResult>('/api/ai/diagnose', {
         method: 'POST',
         headers,
-        timeoutMs: 40_000,
-        slowThresholdMs: 4_000,
+        timeoutMs: 45_000,
+        slowThresholdMs: 4_500,
+        retryOnNetworkError: true,
+        onNetworkRetry: () => {
+          setRetryingNotice(true);
+          setProgressMessage(
+            language === 'hi'
+              ? 'नेटवर्क में हल्की रुकावट आई — एक बार फिर अपलोड किया जा रहा है...'
+              : 'Network hiccup — retrying upload once...',
+          );
+        },
         onSlowNotice: () => {
           setRetryingNotice(true);
           setProgressMessage(
             language === 'hi'
-              ? 'Google का AI अभी व्यस्त है। पुनः प्रयास किया जा रहा है...'
-              : "Google's AI is busy right now. Retrying...",
+              ? 'सर्वर तैयार हो रहा है। कृपया प्रतीक्षा करें...'
+              : 'Waking up the server, this can take a minute...',
           );
         },
         body: JSON.stringify({
@@ -1453,9 +1574,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
       (apiError ||
         showMoreCandidates ||
         Boolean(identifyResult?.bothProvidersFailed) ||
-        (identifyResult &&
-          !identifyResult.identified &&
-          identifyResult.dataSourceTier === 'estimated_defaults')),
+        Boolean(identifyResult?.showNameSearchFallback) ||
+        (identifyResult && (!identifyResult.identified || (identifyResult.confidence ?? 0) < 0.75))),
   );
 
   const hasResultVisible = Boolean(identifyResult || diagnosisResult || confirmedSummary);
@@ -1618,6 +1738,32 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
           </div>
         )}
 
+        {serverWakingNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-[#D97706]/35 bg-[#FEF6E7] dark:bg-[#2F2515] p-3 text-xs font-medium text-[#8F530B] dark:text-[#F3C677] flex items-center gap-2"
+          >
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            <span>
+              {language === 'hi'
+                ? 'सर्वर शुरू हो रहा है, इसमें लगभग एक मिनट लग सकता है।'
+                : 'Waking up the server, this can take a minute.'}
+            </span>
+          </div>
+        )}
+
+        {inAppBrowserName && (
+          <div
+            role="status"
+            className="rounded-xl border border-[#1F4E3D]/30 bg-[#EBF0EA] dark:bg-[#1C2A22] p-3 text-xs text-[#1D2923] dark:text-[#D9E5DC]"
+          >
+            {language === 'hi'
+              ? `आप ${inAppBrowserName} के इन-ऐप ब्राउज़र में हैं, जहाँ लाइव कैमरा ब्लॉक हो सकता है। बेहतर अनुभव के लिए Chrome/Safari में खोलें या नीचे "फ़ोटो खींचें" बटन का उपयोग करें।`
+              : `You're viewing PLANTIFY inside ${inAppBrowserName}. In-app browsers often block live camera access — open in Chrome or Safari, or tap "Take Photo" below.`}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap gap-2.5">
             <button
@@ -1634,6 +1780,23 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   : t('identify.openCamera')}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => nativeCameraInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#123524]/30 dark:border-[#3A5144] bg-[#EBF0EA] dark:bg-[#1C2A22] px-4 py-3 text-sm font-semibold text-[#123524] dark:text-[#D9E5DC] hover:bg-[#DCE7DC] dark:hover:bg-[#23352B] min-h-[48px]"
+            >
+              <Camera className="w-4 h-4" />
+              <span>{language === 'hi' ? 'फ़ोटो खींचें' : 'Take Photo'}</span>
+            </button>
+            <input
+              ref={nativeCameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => void handleFileUpload(e)}
+              className="hidden"
+            />
 
             <button
               type="button"
@@ -1657,8 +1820,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
             <ShieldCheck className="w-3.5 h-3.5 text-[#1F4E3D] dark:text-[#9BB39E]" />
             <span>
               {language === 'hi'
-                ? 'कम्प्रेस्ड लोकल अपलोड · निजी सत्र'
-                : 'Compressed local upload · Private session'}
+                ? 'कम्प्रेस्ड लोकल अपलोड · अधिकतम 2 फ़ोटो'
+                : 'Compressed local upload · Up to 2 photos'}
             </span>
           </div>
         </div>
@@ -1666,9 +1829,27 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
         {cameraError && (
           <div
             role="alert"
-            className="rounded-xl border border-[#C26A4A]/35 bg-[#FDF2EE] dark:bg-[#3A211A] p-3.5 text-xs text-[#C26A4A]"
+            className="rounded-xl border border-[#C26A4A]/35 bg-[#FDF2EE] dark:bg-[#3A211A] p-3.5 text-xs text-[#C26A4A] space-y-2"
           >
-            {cameraError}
+            <p>{cameraError}</p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => nativeCameraInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#123524] px-3 py-2 text-xs font-semibold text-[#F7F3E8] min-h-[44px]"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'फ़ोन कैमरा खोलें' : 'Use Phone Camera'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#C26A4A]/40 bg-white dark:bg-[#1A231E] px-3 py-2 text-xs font-semibold text-[#1D2923] dark:text-[#F3EFE6] min-h-[44px]"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'गैलरी से चुनें' : 'Pick from Gallery'}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -1828,7 +2009,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   </button>
                 )}
 
-                {capturedImages.length < 3 && (
+                {capturedImages.length < MAX_SCAN_PHOTOS && (
                   <button
                     type="button"
                     onClick={() => void handleOpenCamera()}
@@ -1837,8 +2018,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                     <Camera className="w-4 h-4" />
                     <span>
                       {language === 'hi'
-                        ? `और एंगल जोड़ें (${capturedImages.length}/3)`
-                        : `Add Photo (${capturedImages.length}/3)`}
+                        ? `और एंगल जोड़ें (${capturedImages.length}/${MAX_SCAN_PHOTOS})`
+                        : `Add Photo (${capturedImages.length}/${MAX_SCAN_PHOTOS})`}
                     </span>
                   </button>
                 )}
@@ -1847,6 +2028,7 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                   type="button"
                   onClick={() => {
                     setCapturedImages([]);
+                    clearCapturedPhotosFromSession();
                     clearResults();
                   }}
                   className="inline-flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm text-[#526057] dark:text-[#B9C5BD] min-h-[48px]"
@@ -1858,8 +2040,8 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
               {totalCompressedKb > 0 && (
                 <p className="text-xs font-mono-tabular text-[#526057] dark:text-[#9BB39E]">
                   {language === 'hi'
-                    ? `कम्प्रेस्ड आकार: ${totalCompressedKb} KB (${capturedImages.length}/3)`
-                    : `Compressed payload: ${totalCompressedKb} KB (${capturedImages.length}/3)`}
+                    ? `कम्प्रेस्ड आकार: ${totalCompressedKb} KB (${capturedImages.length}/${MAX_SCAN_PHOTOS})`
+                    : `Compressed payload: ${totalCompressedKb} KB (${capturedImages.length}/${MAX_SCAN_PHOTOS})`}
                 </p>
               )}
             </div>
@@ -1884,11 +2066,22 @@ export const IdentifyPlantView: React.FC<IdentifyPlantViewProps> = ({
                     (mode === 'identify' ? t('identify.analyzing') : t('identify.diagnosing'))}
                 </span>
               </div>
-              {retryingNotice && (
-                <span className="text-[11px] font-medium shrink-0">
-                  {language === 'hi' ? 'बैकअप जांच' : 'Checking fallback'}
-                </span>
-              )}
+              <span className="font-mono-tabular text-xs font-semibold shrink-0">
+                {uploadProgress > 0 ? `${uploadProgress}%` : retryingNotice ? (language === 'hi' ? 'बैकअप' : 'Retrying') : ''}
+              </span>
+            </div>
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={uploadProgress || 25}
+              aria-label={language === 'hi' ? 'अपलोड और स्कैन प्रगति' : 'Upload and scan progress'}
+              className="h-2 w-full rounded-full bg-[#E4DDD0] dark:bg-[#26342C] overflow-hidden"
+            >
+              <div
+                className="h-full rounded-full bg-[#1F4E3D] dark:bg-[#78B58A] transition-all duration-300"
+                style={{ width: `${Math.max(12, Math.min(100, uploadProgress || 30))}%` }}
+              />
             </div>
             {mode === 'identify' && analyzeStage > 0 && (
               <div className="grid grid-cols-3 gap-1.5 text-[11px]">

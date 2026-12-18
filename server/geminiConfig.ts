@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { GoogleGenAI } from '@google/genai';
 import {
   classifyGeminiError,
@@ -139,12 +140,149 @@ function computeBackoffDelayMs(attemptIndex: number, retryAfterMs?: number): num
   return Math.round(baseMs * jitterFactor);
 }
 
+export type GeminiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+export interface GeminiFailureLogEntry {
+  id: string;
+  timestamp: string;
+  step: string;
+  model: string;
+  attempt: number;
+  code: string;
+  statusCode: number;
+  errorName: string;
+  errorCauseCode: string;
+  elapsedMs: number;
+  requestBodyBytes: number;
+  thinkingSetting: string;
+}
+
+const MAX_GEMINI_FAILURE_LOGS = 10;
+const recentGeminiFailureLogs: GeminiFailureLogEntry[] = [];
+
+export function getRecentGeminiFailureLogs(): GeminiFailureLogEntry[] {
+  return structuredClone(recentGeminiFailureLogs);
+}
+
+export function clearGeminiFailureLogsForTests(): void {
+  recentGeminiFailureLogs.length = 0;
+}
+
+function recordGeminiFailureLog(entry: Omit<GeminiFailureLogEntry, 'id' | 'timestamp'>): void {
+  recentGeminiFailureLogs.unshift({
+    id: crypto.randomUUID(),
+    timestamp: new Date(nowImpl()).toISOString(),
+    ...entry,
+  });
+  if (recentGeminiFailureLogs.length > MAX_GEMINI_FAILURE_LOGS) {
+    recentGeminiFailureLogs.length = MAX_GEMINI_FAILURE_LOGS;
+  }
+}
+
+function extractErrorName(err: unknown): string {
+  if (err instanceof Error && err.name) return err.name;
+  if (err && typeof err === 'object' && 'name' in err && typeof (err as { name?: unknown }).name === 'string') {
+    return (err as { name: string }).name;
+  }
+  return typeof err;
+}
+
+function extractErrorCauseCode(err: unknown): string {
+  const errObj = err as { code?: unknown; cause?: { code?: unknown; errno?: unknown } } | null;
+  if (errObj?.cause && typeof errObj.cause === 'object') {
+    if (typeof errObj.cause.code === 'string' && errObj.cause.code) return errObj.cause.code;
+    if (typeof errObj.cause.code === 'number') return String(errObj.cause.code);
+  }
+  if (typeof errObj?.code === 'string' && errObj.code) return errObj.code;
+  return 'none';
+}
+
+/**
+ * Estimates serialized request payload size in bytes without logging or copying image contents.
+ */
+export function estimateRequestBodyBytes(contents: unknown, config?: Record<string, unknown>): number {
+  const seen = new WeakSet<object>();
+  const measure = (val: unknown, depth: number): number => {
+    if (depth > 8 || val === null || val === undefined) return 4;
+    if (typeof val === 'string') return Buffer.byteLength(val, 'utf8') + 2;
+    if (typeof val === 'number' || typeof val === 'boolean') return 8;
+    if (typeof val !== 'object') return 0;
+    if (val instanceof AbortSignal) return 0;
+    if (seen.has(val)) return 0;
+    seen.add(val);
+    if (Array.isArray(val)) {
+      let total = 2;
+      for (const item of val) total += measure(item, depth + 1) + 1;
+      return total;
+    }
+    let total = 2;
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (k === 'abortSignal') continue;
+      total += k.length + 4 + measure(v, depth + 1);
+    }
+    return total;
+  };
+  return measure(contents, 0) + (config ? measure(config, 0) : 0);
+}
+
+/**
+ * Builds model-safe thinkingConfig so gemini-4-hydrogen NEVER receives thinkingBudget or "minimal"
+ * (which causes HTTP 400), while allowing "minimal" on gemini-3.5-flash-lite.
+ */
+export function resolveThinkingConfigForModel(
+  model: string,
+  baseConfig?: Record<string, unknown>,
+  thinkingLevelByModel?: Partial<Record<string, GeminiThinkingLevel>>,
+): { config: Record<string, unknown>; thinkingSetting: string } {
+  const merged: Record<string, unknown> = { ...(baseConfig || {}) };
+  const rawThinking = (merged.thinkingConfig || {}) as Record<string, unknown>;
+  const requestedLevel =
+    thinkingLevelByModel?.[model] ??
+    (typeof rawThinking.thinkingLevel === 'string'
+      ? (rawThinking.thinkingLevel.toLowerCase() as GeminiThinkingLevel)
+      : undefined);
+
+  const isHydrogen4 = model.toLowerCase().startsWith('gemini-4');
+  const isFlashLite35 = model.toLowerCase() === 'gemini-3.5-flash-lite';
+
+  // Always strip snake_case thinking_budget and never send thinkingBudget to gemini-4-*
+  const cleanedThinking: Record<string, unknown> = { ...rawThinking };
+  delete cleanedThinking.thinking_budget;
+  if (isHydrogen4) {
+    delete cleanedThinking.thinkingBudget;
+  }
+
+  let effectiveLevel: GeminiThinkingLevel | undefined = requestedLevel;
+  if (isHydrogen4 && effectiveLevel === 'minimal') {
+    // gemini-4-hydrogen rejects "minimal" with HTTP 400; clamp safely to "low"
+    effectiveLevel = 'low';
+  }
+  if (!isFlashLite35 && effectiveLevel === 'minimal') {
+    effectiveLevel = 'low';
+  }
+
+  if (effectiveLevel) {
+    cleanedThinking.thinkingLevel = effectiveLevel;
+    merged.thinkingConfig = cleanedThinking;
+    return { config: merged, thinkingSetting: `level:${effectiveLevel}` };
+  }
+
+  if (Object.keys(cleanedThinking).length > 0) {
+    merged.thinkingConfig = cleanedThinking;
+    const budget = typeof cleanedThinking.thinkingBudget === 'number' ? `budget:${cleanedThinking.thinkingBudget}` : 'custom';
+    return { config: merged, thinkingSetting: budget };
+  }
+
+  delete merged.thinkingConfig;
+  return { config: merged, thinkingSetting: 'default' };
+}
+
 export interface CallGeminiParams {
   step: string;
   contents: unknown;
   config?: Record<string, unknown>;
   /**
-   * 'multimodal' uses [primary, flashLite]; 'text' uses [primary, flashLite, textFallback].
+   * 'multimodal' uses [primary, flashLite]; 'text' uses [primary, flashLite].
    */
   mode?: 'multimodal' | 'text';
   /** Maximum retries after the initial attempt (default 3). */
@@ -153,6 +291,8 @@ export interface CallGeminiParams {
   deadlineMs?: number;
   /** Optional cap for a single model attempt so a stalled primary fails over fast. */
   perAttemptTimeoutMs?: number;
+  /** Optional per-model thinking level (e.g. { 'gemini-4-hydrogen': 'low', 'gemini-3.5-flash-lite': 'minimal' }). */
+  thinkingLevelByModel?: Partial<Record<string, GeminiThinkingLevel>>;
   logMeta?: Record<string, unknown>;
 }
 
@@ -210,12 +350,21 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const activeModel = modelChain[Math.min(modelIdx, modelChain.length - 1)];
+    const { config: safeModelConfig, thinkingSetting } = resolveThinkingConfigForModel(
+      activeModel,
+      params.config,
+      params.thinkingLevelByModel,
+    );
+    const requestBodyBytes = estimateRequestBodyBytes(params.contents, safeModelConfig);
+
     logGeminiCall(
       params.step,
       {
         ...(params.logMeta || {}),
         attempt: attempt + 1,
         maxAttempts: maxRetries + 1,
+        requestBodyBytes,
+        thinking: thinkingSetting,
       },
       activeModel,
     );
@@ -225,21 +374,22 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
       ? Math.min(remainingBudgetMs, Math.max(1_000, params.perAttemptTimeoutMs))
       : remainingBudgetMs;
 
+    const attemptStartedAt = nowImpl();
     const attemptController = new AbortController();
     let attemptTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       const mergedConfig = {
-        ...(params.config || {}),
+        ...safeModelConfig,
         abortSignal: attemptController.signal,
       };
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         attemptTimer = setTimeout(() => {
           attemptController.abort();
-          reject(
-            new Error(
-              `Gemini ${params.step} (${activeModel}) timed out after ${attemptTimeoutMs}ms`,
-            ),
+          const timeoutErr = new Error(
+            `Gemini ${params.step} (${activeModel}) timed out after ${attemptTimeoutMs}ms`,
           );
+          timeoutErr.name = 'TimeoutError';
+          reject(timeoutErr);
         }, attemptTimeoutMs);
       });
 
@@ -256,7 +406,7 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
       circuitState.consecutive503s = 0;
       circuitState.openUntilMs = 0;
       console.info(
-        `[Gemini] answered model=${activeModel} step=${params.step} attempts=${attempt + 1} fallback=${modelIdx > 0}`,
+        `[Gemini] answered model=${activeModel} step=${params.step} attempts=${attempt + 1} elapsedMs=${Math.max(0, nowImpl() - attemptStartedAt)} thinking=${thinkingSetting} fallback=${modelIdx > 0}`,
       );
 
       return {
@@ -266,8 +416,24 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
         usedFallbackModel: modelIdx > 0,
       };
     } catch (rawErr) {
+      const elapsedMs = Math.max(0, nowImpl() - attemptStartedAt);
+      const errorName = extractErrorName(rawErr);
+      const errorCauseCode = extractErrorCauseCode(rawErr);
       const classified = classifyGeminiError(rawErr);
       lastError = classified;
+
+      recordGeminiFailureLog({
+        step: params.step,
+        model: activeModel,
+        attempt: attempt + 1,
+        code: classified.code,
+        statusCode: classified.statusCode,
+        errorName,
+        errorCauseCode,
+        elapsedMs,
+        requestBodyBytes,
+        thinkingSetting,
+      });
 
       const hasToolsConfigured = Boolean(
         params.config && Array.isArray((params.config as { tools?: unknown[] }).tools),
@@ -281,25 +447,28 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
       if (classified.code === 'RATE_LIMITED' && hasToolsConfigured && isHardQuotaExhausted) {
         markSearchGroundingRateLimited(30 * 60_000);
         console.info(
-          `[Gemini] search_grounding_skipped model=${activeModel} step=${params.step} attempt=${attempt + 1} reason=429_quota_cooldown_30m`,
+          `[Gemini] search_grounding_skipped model=${activeModel} step=${params.step} attempt=${attempt + 1} reason=429_quota_cooldown_30m elapsedMs=${elapsedMs}`,
         );
         throw classified;
       }
+
+      console.warn(
+        `[Gemini] attempt_failed model=${activeModel} step=${params.step} attempt=${attempt + 1} code=${classified.code} status=${classified.statusCode} errorName=${errorName} causeCode=${errorCauseCode} elapsedMs=${elapsedMs} requestBodyBytes=${requestBodyBytes} thinking=${thinkingSetting}`,
+      );
 
       const is503 = is503OverloadError(rawErr) || classified.code === 'SERVICE_BUSY';
       if (is503) {
         circuitState.consecutive503s += 1;
         if (modelIdx === 0) {
           primary503Count += 1;
-          // After two 503s on the primary model, switch to the next fallback model
-          if (primary503Count >= 2 && modelIdx < modelChain.length - 1) {
+          // Switch to fallback after two 503s on primary, or immediately when only 1 retry remains
+          if ((primary503Count >= 2 || attempt + 1 >= maxRetries) && modelIdx < modelChain.length - 1) {
             modelIdx += 1;
             console.info(
-              `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=2x_503_on_primary`,
+              `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=503_on_primary`,
             );
           }
         } else if (modelIdx < modelChain.length - 1) {
-          // If fallback model also returns 503 and a text-only tertiary model exists, step forward
           modelIdx += 1;
           console.info(
             `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=503_on_fallback`,
@@ -316,6 +485,15 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
             retryAfterMs: GEMINI_CIRCUIT_BREAKER_PAUSE_MS,
             rawDetail: classified.rawDetail,
           });
+        }
+      } else if (classified.code === 'TIMEOUT' && modelIdx < modelChain.length - 1) {
+        // Timeouts do not retry the stalled model — fail over immediately to the fallback model
+        modelIdx += 1;
+        console.info(
+          `[Gemini] model_fallback step=${params.step} from=${activeModel} to=${modelChain[modelIdx]} reason=TIMEOUT`,
+        );
+        if (attempt < maxRetries && deadlineAt - nowImpl() > 250) {
+          continue;
         }
       } else if (classified.code === 'NETWORK_ERROR' && modelIdx < modelChain.length - 1) {
         modelIdx += 1;
@@ -350,7 +528,6 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
             continue;
           }
         } else if (isHardQuotaExhausted) {
-          // All models in the chain reported hard quota exhaustion; fail fast instead of sleeping.
           console.warn(
             `[Gemini] quota_exhausted model=${activeModel} step=${params.step} status=${classified.statusCode}`,
           );
@@ -359,9 +536,13 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
       }
 
       // Never retry non-retryable errors (400, 401, 403, terminal 404, safety blocks)
-      if (!classified.retryable || attempt >= maxRetries) {
+      // Also never retry TIMEOUT on the final model
+      const retryableForNextAttempt =
+        classified.retryable && !(classified.code === 'TIMEOUT' && modelIdx >= modelChain.length - 1);
+
+      if (!retryableForNextAttempt || attempt >= maxRetries) {
         console.warn(
-          `[Gemini] failed model=${activeModel} step=${params.step} attempt=${attempt + 1} code=${classified.code} status=${classified.statusCode}`,
+          `[Gemini] failed model=${activeModel} step=${params.step} attempt=${attempt + 1} code=${classified.code} status=${classified.statusCode} errorName=${errorName} causeCode=${errorCauseCode} elapsedMs=${elapsedMs} requestBodyBytes=${requestBodyBytes} thinking=${thinkingSetting}`,
         );
         throw classified;
       }
@@ -375,7 +556,7 @@ export async function callGemini(params: CallGeminiParams): Promise<CallGeminiRe
       }
 
       console.info(
-        `[Gemini] retry_scheduled model=${activeModel} step=${params.step} attempt=${attempt + 1} code=${classified.code}`,
+        `[Gemini] retry_scheduled model=${activeModel} step=${params.step} attempt=${attempt + 1} code=${classified.code} errorName=${errorName} causeCode=${errorCauseCode} elapsedMs=${elapsedMs} requestBodyBytes=${requestBodyBytes} thinking=${thinkingSetting}`,
       );
 
       const delayMs = Math.min(

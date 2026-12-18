@@ -80,6 +80,9 @@ const PlantProfileView = lazy(() =>
 const SettingsSecurityView = lazy(() =>
   import('./components/SettingsSecurityView').then((m) => ({ default: m.SettingsSecurityView })),
 );
+const GeminiDebugPanel = lazy(() =>
+  import('./components/GeminiDebugPanel').then((m) => ({ default: m.GeminiDebugPanel })),
+);
 
 function TabLoadingFallback({ language }: { language: SupportedLanguage }) {
   return (
@@ -175,12 +178,62 @@ export default function App() {
   const [waterToast, setWaterToast] = useState<WaterToastPayload | null>(null);
   const [headerNow, setHeaderNow] = useState(() => new Date());
   const [bootTimedOut, setBootTimedOut] = useState(false);
+  const [debugPanelOpen, setDebugPanelOpen] = useState(false);
+  const [swUpdateAction, setSwUpdateAction] = useState<(() => Promise<void> | void) | null>(null);
+  const [serverWaking, setServerWaking] = useState(false);
+  const logoTapTimesRef = useRef<number[]>([]);
   const undoContextRef = useRef<UndoContext | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const prevStreakRef = useRef<number | null>(null);
   const prevUnlockedBadgeIdsRef = useRef<Set<string> | null>(null);
   const lastCelebrationSoundAtRef = useRef<number>(0);
   const seenReminderKeysRef = useRef<Set<string> | null>(null);
+
+  const handleLogoTap = () => {
+    const now = Date.now();
+    const recent = [...logoTapTimesRef.current.filter((tMs) => now - tMs <= 3_000), now];
+    logoTapTimesRef.current = recent;
+    if (recent.length >= 5) {
+      logoTapTimesRef.current = [];
+      setDebugPanelOpen(true);
+      return;
+    }
+    handleNavigate('dashboard');
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSwUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ applyUpdate?: () => Promise<void> | void }>).detail;
+      setSwUpdateAction(() => detail?.applyUpdate || (() => window.location.reload()));
+    };
+    window.addEventListener('plantify:sw-update-available', onSwUpdate);
+    return () => {
+      window.removeEventListener('plantify:sw-update-available', onSwUpdate);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let active = true;
+    const slowTimer = window.setTimeout(() => {
+      if (active) setServerWaking(true);
+    }, 2_500);
+    fetch('/api/health', { cache: 'no-store' })
+      .then(() => {
+        if (active) setServerWaking(false);
+      })
+      .catch(() => {
+        if (active) setServerWaking(false);
+      })
+      .finally(() => {
+        window.clearTimeout(slowTimer);
+      });
+    return () => {
+      active = false;
+      window.clearTimeout(slowTimer);
+    };
+  }, []);
 
   const isTopLevelLoading = !data.authReady || (Boolean(data.user) && data.loading);
 
@@ -1152,7 +1205,8 @@ export default function App() {
         <div className="space-y-6">
           <button
             type="button"
-            onClick={() => handleNavigate('dashboard')}
+            onClick={handleLogoTap}
+            data-testid="plantify-logo-desktop"
             className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F9E8B2] rounded-xl min-h-[48px]"
           >
             <div className="w-9 h-9 rounded-xl bg-[#E4EAD9] flex items-center justify-center text-[#123524] shrink-0">
@@ -1251,7 +1305,8 @@ export default function App() {
           {/* Compact Mobile Header: Brand + Live 12h Time */}
           <button
             type="button"
-            onClick={() => handleNavigate('dashboard')}
+            onClick={handleLogoTap}
+            data-testid="plantify-logo-mobile"
             className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 basis-[175px] sm:basis-auto sm:flex-initial lg:hidden text-left min-h-[44px] py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123524] rounded-xl"
           >
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-[#123524] flex items-center justify-center text-[#F7F3E8] shrink-0">
@@ -1371,6 +1426,19 @@ export default function App() {
         </header>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 px-safe py-3 sm:py-5 lg:py-8 bottom-nav-spacer lg:pb-10 space-y-3.5 sm:space-y-6">
+          {serverWaking && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="server-cold-start-banner"
+              className="rounded-xl border border-[#D97706]/35 bg-[#FEF6E7] dark:bg-[#2F2515] px-4 py-3 text-xs font-medium text-[#8F530B] dark:text-[#F3C677]"
+            >
+              {language === 'hi'
+                ? 'सर्वर शुरू हो रहा है, इसमें लगभग एक मिनट लग सकता है।'
+                : 'Waking up the server, this can take a minute.'}
+            </div>
+          )}
+
           {data.error && activeView !== 'dashboard' && (
             <div
               role="alert"
@@ -1801,6 +1869,40 @@ export default function App() {
         onUndo={handleUndoAction}
         onDismiss={() => setWaterToast(null)}
       />
+
+      {swUpdateAction && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="sw-update-toast"
+          className="fixed bottom-20 lg:bottom-6 right-4 z-50 max-w-sm rounded-2xl border border-[#1F4E3D]/40 bg-[#123524] text-[#F7F3E8] shadow-lg px-4 py-3 flex items-center gap-3 text-xs"
+        >
+          <span className="font-medium">
+            {language === 'hi' ? 'नया संस्करण उपलब्ध है, रिफ्रेश करें' : 'New version available, refresh'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const fn = swUpdateAction;
+              setSwUpdateAction(null);
+              void fn();
+            }}
+            className="rounded-xl bg-[#E4EAD9] px-3 py-2 text-xs font-semibold text-[#123524] min-h-[44px] shrink-0"
+          >
+            {language === 'hi' ? 'रिफ्रेश' : 'Refresh'}
+          </button>
+        </div>
+      )}
+
+      {debugPanelOpen && (
+        <Suspense fallback={null}>
+          <GeminiDebugPanel
+            open={debugPanelOpen}
+            language={language}
+            onClose={() => setDebugPanelOpen(false)}
+          />
+        </Suspense>
+      )}
 
       <OfflineIndicator syncState={data.offlineSyncState} onSyncNow={data.refreshPlants} />
     </div>

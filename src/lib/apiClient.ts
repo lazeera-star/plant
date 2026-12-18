@@ -265,69 +265,97 @@ export async function apiFetchJson<T>(
     timeoutMs?: number;
     slowThresholdMs?: number;
     onSlowNotice?: () => void;
+    retryOnNetworkError?: boolean;
+    onNetworkRetry?: () => void;
   } = {},
 ): Promise<T> {
-  const { timeoutMs = 25_000, slowThresholdMs = 3_500, onSlowNotice, ...fetchInit } = options;
+  const {
+    timeoutMs = 25_000,
+    slowThresholdMs = 3_500,
+    onSlowNotice,
+    retryOnNetworkError = false,
+    onNetworkRetry,
+    ...fetchInit
+  } = options;
   const method = (fetchInit.method || 'GET').toUpperCase();
-  const startedAtMs = Date.now();
-  const controller = new AbortController();
-  const timeoutHandle =
-    timeoutMs > 0
-      ? setTimeout(() => {
-          controller.abort();
-        }, timeoutMs)
-      : null;
-  const slowHandle =
-    onSlowNotice && slowThresholdMs > 0
-      ? setTimeout(() => {
-          onSlowNotice();
-        }, slowThresholdMs)
-      : null;
+  const maxAttempts = retryOnNetworkError ? 2 : 1;
 
-  try {
-    const resp = await fetch(url, {
-      ...fetchInit,
-      signal: fetchInit.signal || controller.signal,
-    });
-    return await parseApiResponse<T>(resp, { method, url, startedAtMs });
-  } catch (err) {
-    if (err instanceof ApiClientError) {
-      throw err;
-    }
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    const message = isAbort
-      ? FRIENDLY_AI_BUSY_TEXT
-      : sanitizeClientErrorMessage(
-          err instanceof Error ? err.message : 'Temporary connection issue. Please try again.',
-        );
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const startedAtMs = Date.now();
+    const controller = new AbortController();
+    const timeoutHandle =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            controller.abort();
+          }, timeoutMs)
+        : null;
+    const slowHandle =
+      onSlowNotice && slowThresholdMs > 0
+        ? setTimeout(() => {
+            onSlowNotice();
+          }, slowThresholdMs)
+        : null;
 
-    recordDebugEntry({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      timestamp: new Date().toISOString(),
-      method,
-      url,
-      status: isAbort ? 408 : 0,
-      contentType: 'network-error',
-      durationMs: Math.max(0, Date.now() - startedAtMs),
-      rawBodyPreview: (err instanceof Error ? err.message : message).slice(0, 500),
-      ok: false,
-      errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
-    });
+    try {
+      const resp = await fetch(url, {
+        ...fetchInit,
+        signal: fetchInit.signal || controller.signal,
+      });
+      return await parseApiResponse<T>(resp, { method, url, startedAtMs });
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        throw err;
+      }
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const canAutoRetry = !isAbort && attempt + 1 < maxAttempts;
 
-    throw new ApiClientError({
-      message,
-      status: isAbort ? 408 : 0,
-      code: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
-      contentType: 'network-error',
-      rawBodyPreview: message.slice(0, 500),
-      retryable: true,
-    });
-  } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-    }
-    if (slowHandle) {
-      clearTimeout(slowHandle);
+      const message = isAbort
+        ? 'The request timed out before finishing. Please try again.'
+        : sanitizeClientErrorMessage(
+            err instanceof Error ? err.message : 'Temporary connection issue. Please try again.',
+          );
+
+      recordDebugEntry({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toISOString(),
+        method,
+        url,
+        status: isAbort ? 408 : 0,
+        contentType: 'network-error',
+        durationMs: Math.max(0, Date.now() - startedAtMs),
+        rawBodyPreview: (err instanceof Error ? err.message : message).slice(0, 500),
+        ok: false,
+        errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+      });
+
+      if (canAutoRetry) {
+        onNetworkRetry?.();
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        continue;
+      }
+
+      throw new ApiClientError({
+        message,
+        status: isAbort ? 408 : 0,
+        code: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR',
+        contentType: 'network-error',
+        rawBodyPreview: message.slice(0, 500),
+        retryable: true,
+      });
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+      }
+      if (slowHandle) {
+        clearTimeout(slowHandle);
+      }
     }
   }
+
+  throw new ApiClientError({
+    message: GENERIC_RETRY_ERROR_TEXT,
+    status: 0,
+    code: 'NETWORK_ERROR',
+    retryable: true,
+  });
 }

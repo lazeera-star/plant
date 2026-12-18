@@ -54,10 +54,47 @@ export const SCAN_RETAKE_TIPS_EN = [
 ];
 
 export const SCAN_RETAKE_TIPS_HI = [
-  'अधिकतम 3 फ़ोटो लें: पूरा पौधा, पत्तियों का स्पष्ट क्लोज़-अप, और यदि हो तो फूल या फल।',
+  'अधिकतम 2 फ़ोटो लें: पूरा पौधा और पत्तियों या फूल का स्पष्ट क्लोज़-अप।',
   'प्राकृतिक दिन की रोशनी में फ़ोटो लें ताकि पत्तियों के किनारे स्पष्ट दिखें।',
   'सीधे असली पौधे की फ़ोटो लें — मोबाइल/लैपटॉप स्क्रीन की फ़ोटो न लें।',
 ];
+
+export function formatFriendlyVisionFailureMessage(code: string, isHi: boolean): string {
+  const normalized = (code || '').toUpperCase();
+  if (normalized === 'SERVICE_BUSY' || normalized === 'PLANTNET_5XX') {
+    return isHi
+      ? 'पौधा पहचान सेवा अभी व्यस्त है। कुछ सेकंड बाद फिर कोशिश करें या नाम से पौधा खोजें।'
+      : 'The plant identification service is busy right now. Try again in a moment or search the plant list by name.';
+  }
+  if (normalized === 'TIMEOUT' || normalized === 'PLANTNET_TIMEOUT') {
+    return isHi
+      ? 'स्कैन में उम्मीद से ज़्यादा समय लगा और टाइमआउट हो गया। एक स्पष्ट फ़ोटो के साथ फिर प्रयास करें या नाम से खोजें।'
+      : 'The plant scan timed out before finishing. Try again with 1 clear photo or search the plant list by name.';
+  }
+  if (normalized === 'NETWORK_ERROR' || normalized === 'PLANTNET_NETWORK_ERROR') {
+    return isHi
+      ? 'नेटवर्क कनेक्शन अस्थिर होने के कारण स्कैन पूरा नहीं हो सका। कनेक्शन जांचकर फिर कोशिश करें या नाम से खोजें।'
+      : 'Could not reach the plant scanner due to a network hiccup. Check your connection and try again, or search by name.';
+  }
+  if (normalized === 'RATE_LIMITED' || normalized === 'SCAN_DAILY_QUOTA_EXCEEDED' || normalized === 'PLANTNET_RATE_LIMITED') {
+    return isHi
+      ? 'अभी स्कैन कोटा सीमा पूरी हो गई है। थोड़ी देर बाद कोशिश करें या नाम से पौधा खोजें।'
+      : 'The AI scan quota limit has been reached right now. Wait a moment to try again, or search the plant list by name.';
+  }
+  if (normalized === 'GEMINI_KEY_MISSING_OR_INVALID' || normalized === 'MODEL_OR_REQUEST_INVALID') {
+    return isHi
+      ? 'सर्वर के AI मॉडल या कुंजी सेटअप में समस्या है। कृपया नाम से पौधा खोजें।'
+      : 'There is a server AI key or model configuration issue right now. You can still search the plant list by name.';
+  }
+  if (normalized === 'INVALID_IMAGE_UPLOAD' || normalized === 'PAYLOAD_TOO_LARGE' || normalized === 'SAFETY_BLOCKED') {
+    return isHi
+      ? 'यह फ़ोटो प्रोसेस नहीं हो सकी। कृपया स्पष्ट JPEG फ़ोटो लें या नाम से पौधा खोजें।'
+      : 'This photo could not be processed. Try taking a clearer JPEG photo of the plant, or search by name.';
+  }
+  return isHi
+    ? 'अभी पौधे की अपने-आप पहचान नहीं हो सकी। कृपया नाम से पौधा खोजें या बेहतर रोशनी में दोबारा फ़ोटो लें।'
+    : 'Could not identify the plant automatically right now. Search the plant list by name or retake a clearer photo.';
+}
 
 // ---------------------------------------------------------------------------
 // VisionProvider Interface & Types
@@ -767,16 +804,16 @@ export async function identifyPlantWithProviders(params: {
     if (fallbackOut.parsePassed && !fallbackOut.errorCode) {
       chosenOut = fallbackOut;
     } else {
-      // Both providers failed — return calm fallback with Name Search CTA & retake tips
+      // Both providers failed — return calm fallback with distinct friendly message, Name Search CTA & retake tips
       const latencyMs = Math.max(0, runtimeHooks.now() - startedAt);
       const isHi = params.language === 'hi';
+      const resolvedCode = fallbackOut.errorCode || primaryOut.errorCode || 'VISION_UNAVAILABLE';
+      const friendlyMessage = formatFriendlyVisionFailureMessage(resolvedCode, isHi);
       const safe = buildSafeDefaultIdentification({
         language: params.language,
         upstreamError: {
-          code: fallbackOut.errorCode || primaryOut.errorCode || 'VISION_UNAVAILABLE',
-          message: isHi
-            ? 'दोनों विज़न सेवाएं अभी पौधे की पहचान नहीं कर सकीं। कृपया नाम से पौधा खोजें या बेहतर रोशनी में दोबारा फ़ोटो लें।'
-            : 'Could not identify the plant automatically right now. Search the plant list by name or retake a clearer photo.',
+          code: resolvedCode,
+          message: friendlyMessage,
         },
       });
       safe.retakeTips = isHi ? [...SCAN_RETAKE_TIPS_HI] : [...SCAN_RETAKE_TIPS_EN];

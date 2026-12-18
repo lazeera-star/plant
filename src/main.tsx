@@ -24,12 +24,51 @@ if (typeof window !== 'undefined') {
 
   if (import.meta.env.PROD) {
     try {
-      registerSW({
+      let hadControllerAtBoot = Boolean(navigator.serviceWorker?.controller);
+      const notifyUpdateAvailable = (applyUpdate: () => Promise<void> | void) => {
+        window.dispatchEvent(
+          new CustomEvent('plantify:sw-update-available', {
+            detail: { applyUpdate },
+          }),
+        );
+      };
+
+      const updateSW = registerSW({
         immediate: true,
+        onNeedRefresh() {
+          notifyUpdateAvailable(() => updateSW(true));
+        },
+        onRegisteredSW(_swUrl, registration) {
+          if (!registration) return;
+          if (registration.waiting) {
+            notifyUpdateAvailable(() => updateSW(true));
+          }
+          const checkForUpdates = () => {
+            void registration.update().catch(() => undefined);
+          };
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+              checkForUpdates();
+            }
+          });
+          window.setInterval(checkForUpdates, 30 * 60 * 1000);
+        },
         onRegisterError() {
           // Ignore SW registration failures in restricted/private contexts
         },
       });
+
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (hadControllerAtBoot) {
+            notifyUpdateAvailable(() => {
+              window.location.reload();
+            });
+          } else {
+            hadControllerAtBoot = true;
+          }
+        });
+      }
     } catch {
       // Never block app boot on SW registration
     }

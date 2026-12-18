@@ -17,7 +17,7 @@ import {
   researchPlantWithGemini,
 } from './server/gemini.ts';
 import { generatePlantCareGuideWithGemini } from './server/careGuide.ts';
-import { isSearchGroundingInCooldown } from './server/geminiConfig.ts';
+import { getRecentGeminiFailureLogs, isSearchGroundingInCooldown } from './server/geminiConfig.ts';
 import { classifyGeminiError, GeminiServiceError } from './server/geminiErrors.ts';
 import {
   buildSafeDefaultIdentification,
@@ -164,9 +164,9 @@ export function createApp() {
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
 
-  // Scoped JSON body size limits: 100kb default everywhere; 8mb ONLY on image-upload routes
+  // Scoped JSON body size limits: 100kb default everywhere; 6mb ONLY on image-upload routes
   const defaultJsonParser = express.json({ limit: '100kb' });
-  const imageJsonParser = express.json({ limit: '8mb' });
+  const imageJsonParser = express.json({ limit: '6mb' });
   const IMAGE_UPLOAD_ROUTES = new Set(['/api/ai/identify', '/api/ai/diagnose']);
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (IMAGE_UPLOAD_ROUTES.has(req.path)) {
@@ -564,6 +564,7 @@ export function createApp() {
     res.setHeader('Cache-Control', 'no-store');
     sendJsonOk(res, {
       diagnostics: getUserScanDiagnostics(req.authUser!.uid),
+      geminiFailures: getRecentGeminiFailureLogs(),
     });
   });
 
@@ -1544,7 +1545,7 @@ export function createApp() {
         res,
         413,
         'PAYLOAD_TOO_LARGE',
-        'Request body exceeds the allowed size limit for this endpoint.',
+        'Uploaded photos exceed the 6MB request limit. Try taking 1–2 closer photos so they stay compact.',
       );
       return;
     }

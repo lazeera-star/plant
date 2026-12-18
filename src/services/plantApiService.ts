@@ -258,17 +258,44 @@ export async function fetchAiPlantCareGuideApi(params: {
   return guide;
 }
 
-export async function fetchScanDiagnosticsApi(): Promise<
-  import('../types').ScanDiagnosticEntry[]
-> {
+export interface GeminiFailureLogItem {
+  id: string;
+  timestamp: string;
+  step: string;
+  model: string;
+  attempt: number;
+  code: string;
+  statusCode: number;
+  errorName: string;
+  errorCauseCode: string;
+  elapsedMs: number;
+  requestBodyBytes: number;
+  thinkingSetting: string;
+}
+
+export async function fetchScanDebugInfoApi(): Promise<{
+  diagnostics: import('../types').ScanDiagnosticEntry[];
+  geminiFailures: GeminiFailureLogItem[];
+}> {
   const headers = await getSupabaseAuthHeaders();
   const data = await apiFetchJson<{
     diagnostics?: import('../types').ScanDiagnosticEntry[];
+    geminiFailures?: GeminiFailureLogItem[];
   }>('/api/ai/scan-diagnostics', {
     method: 'GET',
     headers,
     timeoutMs: 12_000,
   });
-  return Array.isArray(data.diagnostics) ? data.diagnostics : [];
+  return {
+    diagnostics: Array.isArray(data.diagnostics) ? data.diagnostics : [],
+    geminiFailures: Array.isArray(data.geminiFailures) ? data.geminiFailures : [],
+  };
+}
+
+export async function fetchScanDiagnosticsApi(): Promise<
+  import('../types').ScanDiagnosticEntry[]
+> {
+  const { diagnostics } = await fetchScanDebugInfoApi();
+  return diagnostics;
 }
 

@@ -2,7 +2,7 @@ import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-precaching';
 import { registerRoute } from 'workbox-routing';
-import { CacheFirst, NetworkFirst } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst, NetworkOnly } from 'workbox-strategies';
 import { applyLocalTaskActionToDexie, getOfflineDb } from './lib/offlineDb.ts';
 import { findDueLocalReminders } from './lib/localReminders.ts';
 import { isLocalTimeQuietHours } from './lib/offlineSync.ts';
@@ -97,8 +97,19 @@ const navigationStrategy = new NetworkFirst({
   ],
 });
 
+// Never cache any /api or /api/* responses (GET, POST, PUT, PATCH, DELETE)
+const apiNetworkOnly = new NetworkOnly();
+for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+  registerRoute(
+    ({ url }) => url.pathname === '/api' || url.pathname.startsWith('/api/'),
+    apiNetworkOnly,
+    method,
+  );
+}
+
 registerRoute(
-  ({ request, url }) => request.mode === 'navigate' && !url.pathname.startsWith('/api/'),
+  ({ request, url }) =>
+    request.mode === 'navigate' && url.pathname !== '/api' && !url.pathname.startsWith('/api/'),
   async (options) => {
     try {
       const response = await navigationStrategy.handle(options);
@@ -410,6 +421,10 @@ sw.addEventListener(
     waitUntil?: (p: Promise<unknown>) => void;
   }) => {
     const msg = event.data;
+    if (msg?.type === 'SKIP_WAITING') {
+      void sw.skipWaiting();
+      return;
+    }
     if (!msg || msg.type !== 'SYNC_OFFLINE_REMINDERS' || !msg.ownerId) return;
     if (!msg.permissionGranted) return;
     if (msg.vacationMode) return;

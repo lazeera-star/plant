@@ -2,6 +2,7 @@ export type GeminiErrorCode =
   | 'GEMINI_KEY_MISSING_OR_INVALID'
   | 'SERVICE_BUSY'
   | 'RATE_LIMITED'
+  | 'TIMEOUT'
   | 'NETWORK_ERROR'
   | 'MODEL_OR_REQUEST_INVALID'
   | 'SAFETY_BLOCKED'
@@ -251,22 +252,56 @@ export function classifyGeminiError(err: unknown): GeminiServiceError {
     );
   }
 
-  // Retryable transient network / timeout errors
+  const errName = err instanceof Error ? err.name.toLowerCase() : '';
+  const causeObj = (err as { cause?: { code?: unknown; name?: unknown; message?: unknown } })?.cause;
+  const causeCode = typeof causeObj?.code === 'string' ? causeObj.code.toLowerCase() : '';
+  const causeMsg = typeof causeObj?.message === 'string' ? causeObj.message.toLowerCase() : '';
+
+  // Classify timeouts distinctly as TIMEOUT (never NETWORK_ERROR)
   if (
+    status === 408 ||
+    status === 504 ||
+    errName === 'aborterror' ||
+    errName === 'timeouterror' ||
+    causeCode === 'etimedout' ||
+    causeCode === 'und_err_connect_timeout' ||
+    causeCode === 'und_err_headers_timeout' ||
+    causeCode === 'und_err_body_timeout' ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('etimedout') ||
+    lower.includes('aborted') ||
+    causeMsg.includes('timed out') ||
+    causeMsg.includes('timeout')
+  ) {
+    return new GeminiServiceError(
+      504,
+      'TIMEOUT',
+      'The plant scan took too long and timed out. Please try again with a clearer photo.',
+      { retryable: true, retryAfterMs, rawDetail: rawMsg },
+    );
+  }
+
+  // Retryable genuine network connectivity errors
+  if (
+    causeCode === 'econnreset' ||
+    causeCode === 'econnrefused' ||
+    causeCode === 'enotfound' ||
+    causeCode === 'eai_again' ||
+    causeCode === 'ehostunreach' ||
+    causeCode === 'epipe' ||
+    causeCode === 'und_err_socket' ||
     lower.includes('fetch failed') ||
     lower.includes('network') ||
     lower.includes('econnreset') ||
     lower.includes('econnrefused') ||
-    lower.includes('etimedout') ||
     lower.includes('socket hang up') ||
-    lower.includes('enotfound') ||
-    lower.includes('timed out') ||
-    lower.includes('aborted')
+    lower.includes('enotfound')
   ) {
     return new GeminiServiceError(
       503,
       'NETWORK_ERROR',
-      "Google's AI is temporarily unreachable. Please try again in a moment.",
+      "Google's AI is temporarily unreachable due to a network error. Please try again in a moment.",
       { retryable: true, retryAfterMs, rawDetail: rawMsg },
     );
   }
